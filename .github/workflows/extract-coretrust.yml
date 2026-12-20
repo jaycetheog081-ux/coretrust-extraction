@@ -1,19 +1,29 @@
-name: CoreTrust 27.0 Extraction
+name: CoreTrust Extraction and Diff
 
 on:
   workflow_dispatch:
+    inputs:
+      device:
+        description: "Apple device identifier"
+        required: true
+        default: "iPhone14,5"
+      versions:
+        description: "Space-separated iOS versions to fetch and compare"
+        required: true
+        default: "27.0 27.0.1 27.2 27.2.1 27.3"
   push:
     paths:
       - ".github/workflows/extract-coretrust.yml"
+      - "scripts/**"
 
 permissions:
   contents: read
 
 jobs:
   extract:
-    name: Extract iOS 27.0 CoreTrust
+    name: Extract and diff CoreTrust from kernelcache
     runs-on: macos-15
-    timeout-minutes: 240
+    timeout-minutes: 120
 
     steps:
       - name: Checkout
@@ -21,95 +31,54 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install blacktop/tap/ipsw jq
+          brew install lzfse
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet capstone
+          command -v lzfse
+          .venv/bin/python -c "import capstone; print('capstone', capstone.__version__)"
 
-          ipsw version
-
-      - name: Prepare directories
+      - name: Fetch kernelcaches and extract CoreTrust
+        env:
+          DEVICE: ${{ inputs.device || 'iPhone14,5' }}
+          VERSIONS: ${{ inputs.versions || '27.0 27.0.1 27.2 27.2.1 27.3' }}
         run: |
-          mkdir -p firmware extracted reports
+          mkdir -p extracted reports
+          .venv/bin/python scripts/fetch_coretrust.py \
+            --device "$DEVICE" \
+            --versions $VERSIONS \
+            --out extracted \
+            --lzfse "$(command -v lzfse)"
 
-      - name: Download iOS 27.0 dyld cache
+      - name: Diff extracted CoreTrust builds
         run: |
-          ipsw download ipsw \
-            --device iPhone14,5 \
-            --build 24A437 \
-            --dyld \
-            --dyld-arch arm64e \
-            --output firmware \
-            --confirm
+          .venv/bin/python - <<'PY'
+          import glob, json, os, subprocess
+          dirs = {}
+          for p in glob.glob("extracted/*/meta.json"):
+              m = json.load(open(p))
+              dirs[m["version"]] = os.path.dirname(p)
+              print(m["version"], m["build"], os.path.dirname(p))
+          pairs = [("27.0", "27.0.1"), ("27.0", "27.2"), ("27.2", "27.2.1"), ("27.2.1", "27.3")]
+          for a, b in pairs:
+              if a not in dirs or b not in dirs:
+                  print(f"skip {a} vs {b} (missing extraction)")
+                  continue
+              out = f"reports/diff_{a}_vs_{b}.txt"
+              args = [".venv/bin/python", "scripts/diff_coretrust.py", dirs[a], dirs[b], "--out", out]
+              if (a, b) == ("27.0", "27.2"):
+                  args.append("--show-disasm")
+              subprocess.run(args, check=True)
+          PY
 
-      - name: Locate dyld shared cache
+      - name: Checksums
         run: |
-          DSC=$(find firmware \
-            -type f \
-            -name "dyld_shared_cache_arm64e" \
-            | head -n 1)
-
-          if [ -z "$DSC" ]; then
-            echo "::error::No arm64e dyld shared cache found."
-            find firmware -type f
-            exit 1
-          fi
-
-          echo "DSC=$DSC" >> "$GITHUB_ENV"
-
-          echo "Found shared cache:"
-          ls -lh "$DSC"
-
-      - name: Inventory dyld images
-        run: |
-          ipsw dyld info \
-            --dylibs \
-            --json \
-            "$DSC" \
-            > reports/dylibs.json
-
-          jq -r '.dylibs[].name' \
-            reports/dylibs.json \
-            > reports/image-list.txt
-
-      - name: Find CoreTrust-related images
-        run: |
-          grep -iE \
-            'coretrust|libmis|amfi|codesign' \
-            reports/image-list.txt \
-            | tee reports/candidates.txt || true
-
-          if [ ! -s reports/candidates.txt ]; then
-            echo "No matching image names found."
-          fi
-
-      - name: Extract CoreTrust images
-        run: |
-          mkdir -p extracted/CoreTrust
-
-          while IFS= read -r IMAGE; do
-            [ -z "$IMAGE" ] && continue
-
-            echo "Extracting: $IMAGE"
-
-            ipsw dyld extract \
-              "$DSC" \
-              "$IMAGE" \
-              --output extracted/CoreTrust \
-              || echo "Extraction failed for: $IMAGE"
-
-          done < reports/candidates.txt
-
-      - name: Generate checksums
-        run: |
-          find extracted -type f \
-            -exec shasum -a 256 {} \; \
-            > reports/SHA256SUMS.txt
-
-          echo "Extracted files:"
-          find extracted -type f -exec ls -lh {} \;
+          find extracted reports -type f -exec shasum -a 256 {} \; > reports/SHA256SUMS.txt
+          cat reports/diff_27.0_vs_27.2.txt || true
 
       - name: Upload research results
         uses: actions/upload-artifact@v4
         with:
-          name: CoreTrust-iOS-27.0-arm64e
+          name: CoreTrust-extraction-diffs
           path: |
             extracted/
             reports/

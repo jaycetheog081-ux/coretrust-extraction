@@ -1389,3 +1389,63 @@ The adapter's `BTI c` entry instruction only makes it a valid indirect-branch la
 This does **not** prove the adapter is unreachable. A callback pointer synthesized or populated at runtime, a dispatch path through a different alias, or a caller outside the examined static references remains possible. The adapter's incoming `w2` trust boundary is still unresolved. No attacker-controlled reachability, unexpected trust acceptance, or CoreTrust bypass has been demonstrated.
 
 The next distinct task is to trace the writer/population path for the adjacent `+0x3e0` hook and determine whether it can ever reference CoreTrust text, while independently tracing the source of `w2` at any proven adapter caller. Until one of those paths is demonstrated, Candidate 2 remains an audit hypothesis.
+
+
+## Twenty-seventh static pass: trace the neighboring hook slots and the optional authenticated callback (iOS 27.0)
+
+This pass re-scanned the decoded 27.0 kernelcache using the root Mach-O segment mapping from `analysis.json` and disassembled the registration cluster around `0xfffffff00a8c9754`. It was prompted by additional page references that were not covered by the previous narrow `+0x3d0` / `+0x3e0` summary.
+
+### 1. Exact access map for the adjacent data slots
+
+The six qwords at `0xfffffff007c1f3d0` through `0xfffffff007c1f3f8` are all zero in the on-disk `__DATA_CONST` image. The code patterns show several distinct registration/storage slots, not one seven-entry CoreTrust table:
+
+| Slot | Static writer / reader | Observed behavior |
+|---|---|---|
+| `+0x3d0` | writer at `0xfffffff00a8c9754`; read at `0xfffffff00a740480` | One-time CoreTrust interface registration and a separate non-null check. |
+| `+0x3d8` | writer at `0xfffffff00a8c9798` | Stores an incoming pointer if the slot is empty. |
+| `+0x3e0` | read at `0xfffffff00a8c9798` | Optional authenticated callback; if non-null, called using `BRAA x16, x17` immediately after the `+0x3d8` registration attempt. |
+| `+0x3e8` | writer at `0xfffffff00a8c97f0`; readers at `0xfffffff00a73ef64` and `0xfffffff00a73f304` | Separate stored pointer consumed by two other kernel routines. |
+| `+0x3f0` | writer at `0xfffffff00a8c9834`; reader at `0xfffffff00a7412d4` | Separate stored pointer; reader loads a callback field at offset `+0xf8` and conditionally invokes it with `BLRAA`. |
+| `+0x3f8` | writer at `0xfffffff00a8c9894` | Another independent one-time pointer slot. |
+
+The additional `+0x3e8` and `+0x3f0` accesses are real and are now recorded. They do not read or write the CoreTrust interface at `+0x3d0`, and their existence does not establish that the `+0x3e0` callback is related to CoreTrust. Treat the neighboring slots as distinct globals until a data-flow or source-level relationship is established.
+
+### 2. The `+0x3e0` callback has no static population path in this artifact
+
+The routine at `0xfffffff00a8c9798` performs this sequence:
+
+1. Load `+0x3d8`; if already non-null, take the duplicate-registration error path.
+2. Store incoming `x0` into `+0x3d8`.
+3. Load the independent function pointer at `+0x3e0`.
+4. If it is non-null, call it with authenticated `BRAA`; otherwise return.
+
+The full executable-segment reference scan found the `+0x3e0` load at `0xfffffff00a8c97b0`, but no `STR`/pair-store population of that exact slot through a direct `ADRP` base or an `ADRP`-derived `ADD` alias. The on-disk qword at `+0x3e0` is zero. No exact raw 64-bit literal for the slot address, its page address, or the Config C adapter address was found in the decoded kernelcache.
+
+By contrast, the neighboring `+0x3e8`, `+0x3f0`, and `+0x3f8` slots each have explicit one-time setter routines. The absence of a corresponding setter for `+0x3e0` is therefore meaningful: this artifact contains a conditional call site, but no static initialization/population path for its target.
+
+This is a bounded static conclusion. It does not rule out an out-of-band runtime write, a patch applied before the callback site executes, or an alias not represented by the scanned direct/ADRP-derived references. It also does not identify the intended semantic owner of the `+0x3e0` slot.
+
+### 3. No connection from the optional hook to Config C
+
+The `+0x3e0` callback's only observed call site is the authenticated `BRAA` in the `+0x3d8` registration routine. There is no statically initialized callback target to resolve, and no static reference ties the slot to CoreTrust text or to Config C adapter VM `0xfffffff0094a4df4`.
+
+The adapter remains absent from:
+- the seven authenticated CoreTrust callback-table entries;
+- direct kernel `BL` targets;
+- scanned kernel `ADRP`-derived references;
+- the `+0x3e0` slot's on-disk contents (zero);
+- exact raw 64-bit literal references found in the decoded artifact.
+
+Consequently, this neighboring callback does not supply the missing adapter dispatch path.
+
+### 4. The `w2` trust-boundary subtask
+
+No caller of Config C adapter `0xfffffff0094a4df4` has been established. The adapter's `BTI c` instruction is only a valid indirect-branch landing instruction; it does not identify a call site. With no proven caller, there is no defensible source value or trust provenance to assign to incoming `w2`. The earlier evaluator analysis remains valid: the adapter forwards `w2` into the context byte controlling the second SPKI group, but whether an untrusted input can select that value remains unknown.
+
+### 5. Milestone disposition
+
+**Adjacent-hook population audit: completed with a negative static result.** The optional `+0x3e0` callback has one authenticated call site, zero on-disk contents, and no static writer/population path identified in the examined iOS 27.0 kernelcache. The neighboring `+0x3e8`, `+0x3f0`, and `+0x3f8` slots have their own setter/consumer patterns and are not evidence of a CoreTrust adapter dispatch.
+
+**Adapter caller / `w2` provenance: unresolved because no caller has been identified.** The combined dispatch milestone is therefore closed as a negative static audit, not as proof of runtime unreachability.
+
+No attacker-controlled reachability, unexpected trust acceptance, or CoreTrust bypass has been demonstrated. Candidate 2 remains an audit hypothesis, and the next useful evidence must come from a runtime write/registration trace or a separately established indirect caller—not from the mere presence of the `BRAA` instruction.

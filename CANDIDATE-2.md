@@ -1127,3 +1127,43 @@ The prior raw-pointer scan was not sufficient to rule out authenticated/chained 
 This still cannot prove that the adapter is unreachable: a function pointer could be synthesized at runtime, obtained through a mechanism outside these fixup chains, or selected through a generic dispatch mechanism. The adapter's `BTI c` entry instruction remains consistent with indirect-call use but does not identify a caller. The input `w2` contract and trust boundary therefore remain unknown.
 
 **Security status is unchanged:** no evidence shows attacker reachability, attacker control of `w2`, or a trust-decision bypass. Config C still performs a fixed-table SPKI comparison and the policy walker still intersects the resulting classification with requested bit `0x400000`. This is an unresolved call-path question, not a demonstrated vulnerability.
+
+
+## Twenty-third static pass: CoreTrust indirect-call and registration metadata audit (iOS 27.0)
+
+This pass examines the extracted CoreTrust executable's indirect branch instructions, its authenticated import stubs, and the kernelcache's extension/symbol metadata for a registration clue.
+
+### 1. CoreTrust executable indirect branches
+
+A full instruction scan of the 44,740-byte CoreTrust `__TEXT_EXEC.__text` disassembly found **no `BLR` or `BR` instructions**. The adapter at `0x3ea4` begins with `BTI c`, but no indirect branch site inside this CoreTrust text section identifies it as a target.
+
+This is a bounded negative result: it covers the extracted CoreTrust executable text only. It does not cover indirect branches in other kernel components that may call into CoreTrust.
+
+### 2. Authenticated import stubs are a separate mechanism
+
+CoreTrust has a 544-byte `__TEXT_EXEC.__auth_stubs` section containing 34 compact stubs. The stubs load authenticated import pointers from `__DATA_CONST.__auth_got` and branch through them using an authenticated branch instruction. These are imported-function call veneers; they do not provide a reference to the Config C adapter, which is an internal CoreTrust function at `__text+0x3ea4`.
+
+The presence of authenticated import stubs explains why some external calls do not appear as ordinary `BLR` instructions in the CoreTrust body: call sites can use direct `BL` to a local veneer, with the veneer performing the authenticated indirect branch. It does not explain how the adapter itself is entered.
+
+### 3. Kernel extension and symbol metadata
+
+The decompressed kernelcache's `__PRELINK_INFO` XML contains the CoreTrust kext record:
+- bundle identifier: `com.apple.kext.CoreTrust`;
+- executable path: `/System/Library/Extensions/CoreTrust.kext`;
+- executable name: `CoreTrust`;
+- declared dependencies include `com.apple.kec.corecrypto`, `com.apple.kpi.libkern`, and `com.apple.kpi.private`.
+
+The kernelcache's `__LINKEDIT` symbol-name data contains the external symbol string `_coretrust_interface_register`. This is a useful lead toward the kernel's CoreTrust interface-registration API, but the string occurrence alone does not reveal its address, call sites, argument contract, or any relationship to adapter `0x3ea4`. It must not be treated as proof that the adapter is registered through this symbol.
+
+The CoreTrust `__DATA.__data` region also contains kmod metadata and pointers associated with the extension image. No field in that small region has yet been identified as a callback slot for `0x3ea4`.
+
+### 4. Current interpretation
+
+The new evidence narrows the likely route:
+- CoreTrust's own executable text has no indirect branch instruction that calls the adapter.
+- Its authenticated stubs service imported functions, not the adapter.
+- The kernelcache exposes a CoreTrust interface-registration symbol, but its implementation and consumers have not yet been tied to the Config C wrapper.
+
+The most productive next step is to resolve `_coretrust_interface_register` from the kernel's symbol metadata and trace its implementation and callers, then inspect the interface structure it registers for function pointers into CoreTrust. Until that is done, the caller and trust boundary for `w2` remain unknown.
+
+**Security conclusion:** no attacker-controlled path to the adapter and no trust bypass have been demonstrated. Config C's fixed-SPKI match and requested-policy intersection remain part of the observed path.

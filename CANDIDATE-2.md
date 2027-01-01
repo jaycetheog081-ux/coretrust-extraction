@@ -832,3 +832,60 @@ certificate-like input
 This is stronger than a table-only observation: the SPKI membership mask participates in a chain-wide policy-class intersection, and a zero intersection causes an explicit policy error. It is still **not** evidence of a trust bypass. No mismatch between signer identity and verified signature, no acceptance of an unverified signer, and no caller-visible CodeDirectory substitution has been demonstrated.
 
 **Next static target:** trace construction and population of the policy context passed to `0x9b38`, specifically the origins and meanings of bytes `+0x10` and `+0x11` and the qword at `+8`. That is the shortest path to explaining the 20/20 gate and naming the policy bits without guessing.
+
+
+## Seventeenth static pass: policy-context construction and source fields (iOS 27.0)
+
+This pass follows the direct callers of `0x9b38` and the stack objects they pass as its context argument (`x3)). The result is a more precise description of the context layout and its producers. The byte fields are now traced to caller-owned input fields or explicit constants, but their Apple policy names are still not recoverable from this binary alone.
+
+### 1. Context layout consumed by the policy walker
+
+The `0x9b38` walker receives its context in `x20 = x3`. It reads:
+
+- `context + 8`: 64-bit requested-policy mask. The walker intersects this with the chain-wide `+0xf0` classification intersection; a zero result returns `0x90005`.
+- `context + 0x10`: state byte whose bit 0 enables the first 20 SPKI entries.
+- `context + 0x11`: state byte whose bit 0 additionally enables the second 20 SPKI entries.
+- Other context bytes are read by adjacent policy branches, including `+0x12`, `+0x13`, and `+0x14`; they are not needed to explain the SPKI split itself.
+
+The two SPKI gates are therefore driven by fields in a caller-constructed policy context, not by properties embedded in the 40-entry table.
+
+### 2. Primary evaluator caller: context is synthesized from an input object
+
+The top-level evaluator at `0x3b5c` retains its third input argument in `x22` and fourth input argument in `x24). After parsing and chain construction, it builds a stack context at `sp` before calling `0x9b38` at `0x3df0` (policy type `0x0c`).
+
+The relevant stores are:
+
+- `context[0..7]` and `context[8..15]`: copied as a 16-byte vector from `[x24]`. Thus the policy mask at `context+8` is the qword at `x24+8`.
+- `context[0x10]`: `([x24+0x10] & 1)`.
+- `context[0x11]`: derived from the original third argument (`w2`, saved in `w22`) and the nullness of the sixth and seventh arguments (`x6`, `x7)). The condition is `w22` when either `x6` or `x7` is null; otherwise it is `1`. This is not a direct copy of `x24+0x11`.
+- `context[0x12]`, `[0x13]`, and `[0x14]`: low bits copied from `x24+0x12`, `x24+0x13`, and `x24+0x14`, respectively.
+
+This is important: in the primary evaluator, the second SPKI-set gate is a derived caller-mode/state value, not simply the next byte of the input object. The exact semantic role of the original `w2` and the optional `x6/x7` arguments still needs to be established from their public API/callers.
+
+### 3. Other policy-context producers show multiple policy modes
+
+The other direct `0x9b38` call sites construct related but not identical contexts:
+
+- At `0x5100..0x5138`, a type-`0x1d` policy call initializes `context[0..15]` from a constant vector, sets `context[0x10]=1`, sets `context[0x11]` from the low byte of a caller-held `w21), and sets `context[0x14]=1`. This context's `+8` mask is therefore constant for that path.
+- At `0x6020..0x606c`, another type-`0x1d` call initializes `context[0..15]` from a constant vector, sets `context[0x10]=1`, sets `context[0x11]=([x19+0x14] & 1)`, and sets `context[0x14]=1`. On policy failure it clears the output at `x19+0xb0` and retries with null context/optional arguments.
+- The wrapper at `0x3eec` forwards a fixed context vector and caller-supplied `w4) as `context[0x11]`, while setting `context[0x10]=1) and `context[0x14]=1). This is a separate wrapper path, not the primary top-level context construction.
+
+These call sites establish that `+0x10` and `+0x11` are explicit mode/state controls assembled by several higher-level paths. The same policy walker supports multiple context configurations; the two SPKI loops are conditional features of that shared evaluator.
+
+### 4. What the 20 + 20 split now means—and what remains unknown
+
+**Established from instructions:**
+
+1. The first 20 SPKIs are considered whenever the context's `+0x10` low bit is set.
+2. The second 20 SPKIs are considered only when both `+0x10` and `+0x11` low bits are set.
+3. In the main type-`0x0c` evaluator, `+0x10) is sourced from the low bit of the caller's object at `x24+0x10`; `+0x11) is synthesized from the original `w2` and whether optional `x6/x7` arguments are null.
+4. In two type-`0x1d` paths, `+0x10` is forced to 1 and `+0x11` is sourced from a caller value.
+5. The same SPKI match sets the same `0x0003d8e30653fff8` mask in either half.
+
+**Not established:** whether the two groups represent separate Apple signing generations, platform families, production/development roots, certificate rollouts, or another internal policy distinction. The current evidence does not justify assigning those names. Likewise, the caller's raw mode values and optional arguments have not yet been tied to a public API contract.
+
+### 5. Security assessment and next trace
+
+The 40-key classification is gated by caller policy context and contributes to a chain-wide mask intersection. That is a policy-selection mechanism, not a standalone trust decision. No signature-verification bypass, signer/certificate mismatch, or CodeDirectory substitution has been demonstrated.
+
+The next useful step is to trace the wrappers and callers that supply the original third argument and optional sixth/seventh arguments to `0x3b5c`, and identify the source object passed in `x24`. This should reveal whether the additional SPKI group is enabled by a concrete policy mode or merely by a generic optional-argument condition.

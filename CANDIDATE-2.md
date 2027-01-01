@@ -1066,6 +1066,6 @@ The adapter starts with `BTI c`, which is consistent with an indirect-call entry
 
 ### 4. Next xref work and security boundary
 
-The next required step is a proper authenticated/chained-pointer and indirect-call reference search across the complete kernelcache, not just CoreTrust's executable text and a raw scan of the isolated `__DATA_CONST` segment. In parallel, the caller contract for `w2) must be recovered from any dispatch table or registration structure that points to this adapter.
+The next required step is a proper authenticated/chained-pointer and indirect-call reference search across the complete kernelcache, not just CoreTrust's executable text and a raw scan of the isolated `__DATA_CONST` segment. In parallel, the caller contract for `w2` must be recovered from any dispatch table or registration structure that points to this adapter.
 
 Even if an untrusted caller can choose `w2`, that alone would not prove a bypass: the Config C path still requires a record's parsed SPKI span to match one of the fixed table entries, and the policy walker intersects the resulting chain classification with the requested `0x400000` bit. The unresolved security question is whether the adapter can be invoked in a context where that classification is treated as sufficient despite other required validation failing. No trust bypass is demonstrated.

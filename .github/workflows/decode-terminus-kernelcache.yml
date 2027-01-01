@@ -13,8 +13,6 @@ jobs:
     steps:
       - name: Checkout research
         uses: actions/checkout@v4
-        with:
-          ref: coretrust-chain-testing
 
       - name: Install LZFSE decoder
         run: |

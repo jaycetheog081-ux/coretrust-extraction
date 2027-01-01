@@ -1,0 +1,101 @@
+# Candidate 2: CMS signer / CodeDirectory binding inconsistency
+
+**Status:** Unconfirmed audit hypothesis  
+**Target:** `com.apple.kext.CoreTrust`, iPhone14,5 kernelcache builds iOS 27.0 (24A437), 27.0.1 (24A446), 27.2 (24B119), 27.2.1 (24B156), and 27.3 (24C69)  
+**Potential impact if confirmed:** Code-signature validation bypass; severity could be high  
+**Current evidence level:** Historical precedent plus a defined audit question. No 27.x defect has yet been demonstrated.
+
+## Executive summary
+
+Candidate 2 investigates whether CoreTrust's CMS evaluation path consistently binds all security decisions to the same `SignerInfo`: certificate-chain validation, signer identity, CodeDirectory hash extraction, hash-agility metadata, and policy flags.
+
+The concern is motivated by CVE-2023-41991, a historical Apple certificate-validation issue that allowed a malicious app to bypass signature validation. Public technical descriptions of that bug report inconsistent handling of multiple CMS signers: validation state, returned CodeDirectory hashes, and App Store policy decisions were not all associated with the same signer.
+
+**This is a regression-audit hypothesis, not a claim that CVE-2023-41991 is present in iOS 27.** The current 27.x static-diff findings do not demonstrate a multi-signer flaw. In particular, the previously observed 27.0-to-27.2 changes concern certificate path-length handling and chain-builder iteration limits; they do not establish anything about signer binding.
+
+## Historical reference: CVE-2023-41991
+
+Apple's CVE record describes a certificate-validation issue that could let a malicious app bypass signature validation. Apple lists fixes in iOS/iPadOS 16.7 and macOS Ventura 13.6. Apple also reported awareness of possible active exploitation before iOS 16.7.
+
+Public technical analyses describe the underlying CoreTrust behavior as a multi-signer CMS inconsistency. In simplified terms, different parts of the evaluation process could use information associated with different signers—for example, certificate trust decisions, CodeDirectory hashes returned to AMFI, and policy decisions such as the App Store fast path. Those mismatched associations could make a signature appear acceptable even though the code being validated was not authorized by the trusted signer.
+
+The exact historical implementation details in this document are based on public secondary technical material; Apple's CVE entry itself gives the impact and fixed versions, not a full root-cause analysis.
+
+## Candidate 2 research question
+
+Does any iOS 27.x CoreTrust path still permit security-relevant values from one CMS signer to influence a decision or output attributed to another signer?
+
+The audit should trace the data flow, not merely look for multiple signers or compare function names. Specifically:
+
+1. How the CMS parser enumerates `SignerInfo` entries.
+2. How each signer is matched to its certificate (issuer/serial or subject-key identifier).
+3. Whether signature verification status is maintained independently for each signer.
+4. Which signer certificate is passed to chain construction and trust evaluation.
+5. Which signer's signed attributes and CodeDirectory-related values are parsed.
+6. Which CodeDirectory hash(es) are returned to the caller.
+7. How policy flags and special signing classifications are derived.
+8. Whether hash-agility attributes are associated with the same verified signer and CodeDirectory.
+9. What happens with duplicate, reordered, unsupported, invalid, or partially valid signer entries.
+
+A candidate bug would require a demonstrable mismatch in the data flow and a caller that treats the mismatched outputs as authoritative. A parser accepting multiple signers, by itself, is not a vulnerability.
+
+## Existing 27.x extraction context
+
+The repository's current static comparison covers the iPhone14,5 CoreTrust image:
+
+| iOS | Build | Existing extraction result |
+|---|---|---|
+| 27.0 | 24A437 | Baseline |
+| 27.0.1 | 24A446 | CoreTrust `__text` identical to 27.0 |
+| 27.2 | 24B119 | First observed changes in this comparison window |
+| 27.2.1 | 24B156 | CoreTrust `__text` identical to 27.2 |
+| 27.3 | 24C69 | Normalized functions reported identical to 27.2.1; layout/relocation differences |
+
+The already documented 27.0-to-27.2 changes are:
+- `basicConstraints.pathLenConstraint` is clamped to 15.
+- The certificate-chain builder gains a 16-iteration limit and returns `0x8000b` at the limit.
+- The constant/policy data gains OID `1.2.840.113635.100.8.7`.
+
+These are separate findings. None is currently evidence of Candidate 2.
+
+## Evidence required before calling this a vulnerability
+
+Candidate 2 should only be promoted from hypothesis if the research produces all of the following:
+
+- **Code evidence:** exact function addresses and disassembly showing how signer state, certificate identity, CodeDirectory hashes, and policy outputs flow through the 27.x implementation.
+- **Mismatch evidence:** a concrete path where values from distinct signers can be mixed, or where an unverified signer can supply data used for an accepted result.
+- **Caller evidence:** proof that the relevant caller (including AMFI-facing evaluation) consumes the mismatched output in a security-sensitive way.
+- **Version evidence:** exact device/build or kernelcache build identifiers and a comparison against the patched historical behavior.
+- **Reproducibility:** a controlled test result with exact input fixture hashes, OS build, return status, and observed outputs. A normal trust failure or a successful parser return alone is insufficient.
+- **Scope confirmation:** determine whether the behavior exists in the kernel extension, a userland framework implementation, or both. Do not treat a userland result as proof about the kernel without verifying implementation equivalence for that build.
+
+## Safe research and test plan
+
+1. Locate the top-level CMS evaluation function and all routines it calls for signer enumeration, signer/certificate matching, signature verification, chain validation, CodeDirectory extraction, and policy-flag generation.
+2. Produce annotated call graphs and data-flow notes for 27.0 and 27.2; include 27.3 if its extracted image is available.
+3. Compare raw instructions as well as normalized disassembly. The existing normalization may hide immediate-constant changes.
+4. Review the historical CVE behavior as a checklist, but do not assume the same bug exists.
+5. Use locally generated, non-production test material and an isolated test environment for any later validation. Do not install test certificates into the system trust store, alter trust settings, or use production signing identities.
+6. Keep parser acceptance, cryptographic signature validity, certificate-chain trust, policy classification, and caller behavior as separate observations.
+7. Record negative results too. If each signer is independently verified and all returned hashes and policy flags are demonstrably bound to that verified signer, close this candidate for the tested builds.
+
+## Current assessment
+
+| Question | Status |
+|---|---|
+| Is multi-signer CMS relevant to the historical CVE? | Yes, according to public technical analyses |
+| Is the historical issue described by Apple as a signature-validation bypass? | Yes |
+| Is the historical issue fixed in iOS 16.7 / 17.0.1? | Apple lists iOS 16.7; the associated iOS 17 security update is 17.0.1 |
+| Has a similar defect been identified in iOS 27.0–27.3? | **No** |
+| Has a 27.x trust bypass been demonstrated? | **No** |
+| Is Candidate 2 worth a focused static audit? | Yes |
+
+**Conclusion:** Candidate 2 is a plausible high-impact audit direction because the historical failure mode is well established. At present it is only a hypothesis. Do not describe it as an iOS 27 CoreTrust bypass, regression, or exploitable vulnerability until the signer-to-output mismatch is actually found and reproduced.
+
+## References
+
+- [CVE-2023-41991 — CVE Program record](https://www.cve.org/CVERecord?id=CVE-2023-41991) — Apple's description and affected/fixed version information.
+- [Apple security content for iOS 16.7](https://support.apple.com/en-us/HT213927) — Apple's security update entry.
+- [Apple security content for iOS 17.0.1](https://support.apple.com/en-us/HT213926) — Apple's security update entry.
+- [The Apple Wiki: CVE-2023-41991](https://theapplewiki.com/wiki/CVE-2023-41991) — secondary technical summary of the multiple-signer behavior.
+- [AlfieCG24, The State of iOS Jailbreaking in 2025](https://github.com/alfiecg24/Presentations) — public presentation material discussing the historical CoreTrust multi-signer bug.

@@ -1004,11 +1004,11 @@ Config C differs materially:
 - its requested-policy mask is exactly `0x400000`;
 - its `+0x10` low bit is set, enabling the first 20 SPKI entries;
 - its `+0x14` low bit is also set;
-- its four data pointers at `+0x18), `+0x20), `+0x28), and `+0x30` all resolve to the shared OID byte table at `__TEXT.__const + 0x1f80`.
+- its four data pointers at `+0x18`, `+0x20`, `+0x28`, and `+0x30` all resolve to the shared OID byte table at `__TEXT.__const + 0x1f80`.
 
 The SPKI classifier's match path ORs `0x0003d8e30653fff8` into the record classification field. That mask **does contain bit `0x400000`**. The policy walker later intersects the chain-wide classification with the caller's requested mask. Therefore, for Config C, the SPKI match can supply the exact requested bit used by the policy-context intersection.
 
-The evaluator wrapper at `0x3ea4` passes Config C as its stack configuration argument, sets `w3=1), clears optional `x6/x7), and forwards its incoming `w2). Consequently:
+The evaluator wrapper at `0x3ea4` passes Config C as its stack configuration argument, sets `w3=1`, clears optional `x6/x7`, and forwards its incoming `w2`. Consequently:
 - incoming `w2=0`: first 20 SPKI entries are enabled, second 20 disabled;
 - incoming `w2=1`: both 20-entry groups are enabled.
 
@@ -1016,7 +1016,7 @@ No direct `bl 0x3ea4` callsite appears in the extracted CoreTrust text, so the c
 
 ### 4. Reinterpretation of the other wrappers
 
-The common wrappers using Config A or Config B pass configurations whose `+0x08) mask is zero and whose `+0x10) byte is zero. For those paths:
+The common wrappers using Config A or Config B pass configurations whose `+0x08` mask is zero and whose `+0x10` byte is zero. For those paths:
 - the SPKI loops are disabled at their first gate;
 - the requested-mask intersection is skipped when the context mask is zero (the walker explicitly tests for a zero mask before enforcing the intersection).
 

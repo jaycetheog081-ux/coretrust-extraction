@@ -124,3 +124,35 @@ The archived extraction artifact was retrieved and unpacked. It contains the raw
 This narrows the first audit targets to a concrete function and three helper regions in the 27.0 binary. No multi-signer loop, signer-to-certificate mismatch, unverified-signer acceptance, or CodeDirectory-hash mix-up has been demonstrated. The next static pass must identify the CMS ASN.1 fields and follow the same signer identity through verification, chain selection, and all output fields. Only then should controlled multi-signer fixtures be built.
 
 The extraction artifact used for this checkpoint was created by workflow run 50597459937 on branch `main` (commit `aff37c369f9b4ea9d5d040b262b97b4b70dcbd1e`). It is an older archived artifact, so this checkpoint is specifically tied to its iOS 27.0 / 24A437 binary; the current branch should regenerate a fresh artifact before relying on comparisons for later builds.
+
+
+## Second static pass (raw ARM64 disassembly, archived iOS 27.0 and 27.2)
+
+The archived ZIP was unpacked and both `textexec___text.bin` sections were wrapped as temporary ARM64 Mach-O objects for disassembly with LLVM. This pass corrects an address-labeling ambiguity in the initial checkpoint: **`text+0x5fdc` is a call site, not the start of an attribute helper.** The instruction at that address branches to `text+0x59a4`.
+
+### Confirmed call relationships
+
+- `text+0x3b5c` is a top-level evaluation routine. It receives eight register arguments, allocates a 0x550-byte local frame, initializes a 0x4c0-byte work area, and calls the DER parser at `text+0x9564` with mode/type argument `4`.
+- After parsing, `0x3b5c` performs certificate/list preparation through `0x9798`, invokes the chain builder at `0x97d8`, and later calls `0x9b38` with policy/type argument `0x0c`. A successful path then calls `0x8304` with three objects derived from the prepared chain and caller arguments.
+- `text+0x59a4` is a shared record/list-construction routine called from multiple higher-level parsing paths. Its six incoming arguments are saved as x0..x5; it reads a count from the object at x4+0x20 and iterates entries in a 0x10-byte-stride array beginning at x4+0x28. It allocates/initializes 0x130-byte records, copies bounded spans into those records via `0x80f0`, and links records into a doubly linked list. This is consistent with building a structured collection, but this pass does **not** prove that each record is a CMS signer or establish its signer identity.
+- The caller at `text+0x58cc` passes five stack-backed structures and an additional context pointer to `0x59a4`; it consumes the returned status and copies selected parsed fields into a caller-owned structure.
+- The function beginning at `text+0x5d60` is a separate parser path. It prepares similarly sized work buffers and calls `0x59a4` at `0x5e74`; on success it copies selected parsed values into fields of its x19 object.
+- The function beginning at `text+0x5ec4` also prepares temporary parse buffers and calls `0x59a4` at `0x5fdc`. After that call succeeds, it constructs a small policy-input structure and calls `0x9b38` with type `0x1d` at `0x6068`. If that evaluation fails, it clears the qword at `x19+0xb0`, retries the same type with null optional arguments, and returns through the error path. Thus type `0x1d` belongs to the subsequent policy/evaluation call, not to the record-list helper itself.
+
+### What the second pass establishes
+
+1. There are at least two distinct higher-level parsing paths that reuse the same record/list constructor (`0x59a4`), plus the top-level evaluation path at `0x3b5c`.
+2. The `0x5ec4` path has an explicit parse-then-policy sequence: `0x59a4` first, then `0x9b38(type=0x1d)`. The output field at `x19+0xb0` is cleared when the first policy evaluation fails.
+3. The top-level `0x3b5c` path independently performs DER parsing, chain construction, and a policy/evaluation call. This gives a concrete place to continue tracing the objects that reach chain validation and caller-visible outputs.
+4. The same relevant function entry offsets and call-site relationships are present in the archived 27.2 binary. The known 27.0-to-27.2 changes documented in `FINDINGS.md` are in the path-length parser and chain-builder functions, not in these CMS parsing routines.
+
+### Remaining gaps
+
+- The exact ASN.1/CMS type represented by each x4+0x20 / x4+0x28 entry array has not been proven from this disassembly alone.
+- No field has yet been tied conclusively to `SignerInfo`, signer-certificate matching, signature-verification status, or returned CodeDirectory hashes.
+- The two paths' input objects and outputs have not yet been shown to share or diverge in signer identity.
+- No unverified signer acceptance or cross-signer value flow has been found.
+
+**Assessment after this pass:** the audit is narrower and the call-site semantics are clearer, but Candidate 2 remains unconfirmed. The most useful next static step is to identify the producer of the entry array consumed by `0x59a4` and trace the x19 output fields from `0x5d60` / `0x5ec4` into their callers, then connect those fields to the signer verification and CodeDirectory return path. Do not treat parser success or a policy helper invocation as proof of a trust bypass.
+
+**Artifact provenance:** archived artifact ID `17354526290`, iPhone14,5 builds 27.0 (24A437) and 27.2 (24B119), extracted section files `textexec___text.bin`. This is a static audit only; no device execution or signature acceptance test was performed.

@@ -1042,11 +1042,11 @@ The adapter begins at CoreTrust text offset `0x3ea4`. Its body is:
 
 - `0x3eb8`: copies incoming `x4` to evaluator argument `x5`;
 - `0x3ebc`: copies incoming `x3` to evaluator argument `x4`;
-- `0x3ec0): zeroes the first two stack argument slots;
+- `0x3ec0`:  zeroes the first two stack argument slots;
 - `0x3ec4..0x3ecc`: stores the Config C pointer (`__DATA_CONST.__const + 0x35c0`) as the third stack argument;
 - `0x3ed0`: sets evaluator `w3=1`;
-- `0x3ed4..0x3ed8`: sets evaluator `x6=x7=0);
-- `0x3edc`: calls the common evaluator at `0x3b5c).
+- `0x3ed4..0x3ed8`: sets evaluator `x6=x7=0`;
+- `0x3edc`: calls the common evaluator at `0x3b5c`.
 
 It leaves incoming `w2` unchanged. Since both optional pointers are zero, the evaluator's context construction reduces to `context[0x11] = (uint8_t)w2`. Thus the adapter's caller directly selects whether the second SPKI group is enabled.
 
@@ -1058,14 +1058,14 @@ The adapter starts with `BTI c`, which is consistent with an indirect-call entry
 
 ### 3. What is now established
 
-- Config C is a distinct policy configuration with requested mask `0x400000).
-- Its `+0x10) bit enables the first 20 SPKI entries.
-- The Config C adapter forwards caller-controlled `w2) into the evaluator's second-group gate.
+- Config C is a distinct policy configuration with requested mask `0x400000`.
+- Its `+0x10` bit enables the first 20 SPKI entries.
+- The Config C adapter forwards caller-controlled `w2` into the evaluator's second-group gate.
 - The adapter clears both optional pointer arguments, so this path's second-group selection is exactly the low byte of `w2`.
-- The direct caller and semantic contract for `w2) remain unknown.
+- The direct caller and semantic contract for `w2` remain unknown.
 
 ### 4. Next xref work and security boundary
 
 The next required step is a proper authenticated/chained-pointer and indirect-call reference search across the complete kernelcache, not just CoreTrust's executable text and a raw scan of the isolated `__DATA_CONST` segment. In parallel, the caller contract for `w2) must be recovered from any dispatch table or registration structure that points to this adapter.
 
-Even if an untrusted caller can choose `w2), that alone would not prove a bypass: the Config C path still requires a record's parsed SPKI span to match one of the fixed table entries, and the policy walker intersects the resulting chain classification with the requested `0x400000` bit. The unresolved security question is whether the adapter can be invoked in a context where that classification is treated as sufficient despite other required validation failing. No trust bypass is demonstrated.
+Even if an untrusted caller can choose `w2`, that alone would not prove a bypass: the Config C path still requires a record's parsed SPKI span to match one of the fixed table entries, and the policy walker intersects the resulting chain classification with the requested `0x400000` bit. The unresolved security question is whether the adapter can be invoked in a context where that classification is treated as sufficient despite other required validation failing. No trust bypass is demonstrated.

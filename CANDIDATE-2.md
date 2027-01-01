@@ -312,3 +312,17 @@ The missing semantic link is still the upstream caller that supplies the descrip
 **Assessment:** no signer-to-certificate mismatch, unverified signer acceptance, CodeDirectory cross-binding, or trust bypass has been found. The four-entry bound is a property of this particular collection path only.
 
 **Method:** static ARM64 disassembly of the archived iPhone14,5 iOS 27.0 (24A437) CoreTrust text section. This pass did not execute CoreTrust or alter device trust state.
+
+
+## Seventh static pass: correcting the bounded-list call-site interpretation
+
+A closer register/stack-offset review found an important correction to the sixth-pass description. The call sites around 0x5688 and 0x61e4 call 0x56b4 directly; they are not calls to 0x5640. Also, both visible callers initialize the descriptor's entry-array pointer and count to zero before the call:
+
+- In the 0x5640 wrapper, x1 is set to sp+0x08 before calling 0x56b4. The qword at x1+0x20 (sp+0x28) and the qword at x1+0x28 (sp+0x30) were both zeroed.
+- In the second caller around 0x6154, x1 is set to sp before calling 0x56b4. The qwords at x1+0x20 and x1+0x28 were both zeroed.
+
+Therefore, in these two observed call paths, 0x56b4 receives an empty entry array and does not exercise its four-entry copy loop. The four-entry cap remains a real bounds check in the callee, but the current call-site evidence does not show non-empty entries reaching it. The actual producer of a non-empty entry array, if any, remains unidentified. This also means the previous statement that these callers supply a populated entry pointer/count was incorrect and is superseded by this correction.
+
+The disassembly search found direct BL call sites to 0x56b4 at 0x5688 and 0x61e4, and no direct BL call to 0x5640 in this text section. That does not rule out indirect or external entry into 0x5640, but such a path has not been established.
+
+**Updated assessment:** the four-entry cap is a defensive property of 0x56b4, not evidence that this audit path processes multiple signers. The two observed call sites pass an empty list. No CMS signer interpretation, signer mismatch, or trust bypass is supported by this list path so far.

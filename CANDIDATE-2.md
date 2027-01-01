@@ -1099,3 +1099,31 @@ No caller has been identified, and the semantic contract or trust boundary of in
 ### Next discriminating step
 
 Decode the kernelcache's actual chained-fixup metadata and pointer formats, if present in this artifact, then resolve candidate function-pointer slots against the adapter's image-relative target. If no applicable fixup metadata exists, continue with the prelink/kext registration structures and indirect-call sites, keeping the conclusion bounded to the formats and segments actually examined.
+
+
+## Twenty-second static pass: decode kernelcache chained fixups (iOS 27.0)
+
+This pass resolves the specific gap left open by the whole-image raw-pointer scan: the decompressed kernelcache does contain an `LC_DYLD_CHAINED_FIXUPS` load command, and its pointer chains can be decoded.
+
+### Fixup metadata
+
+- Mach-O file type: `MH_FILESET` (`filetype = 0x0c`), arm64e.
+- `LC_DYLD_CHAINED_FIXUPS` command at header offset `0x170`.
+- Fixup blob: file offset `0x03ffc000`, size `0x4b8`.
+- Chained-fixups header: version 0, starts-in-image offset `0x1c`, imports count 0.
+- The populated starts records use pointer format 8 (`DYLD_CHAINED_PTR_64_KERNEL_CACHE`) and 16 KiB pages.
+- The active pointer-bearing segments in this blob are segment index 2 (`__DATA_CONST`) and segment index 7 (`__DATA`). The segment-index-3 starts record has no active page starts.
+
+### Decoding and search result
+
+The starts-in-image page-start arrays were walked, including multi-start/overflow entries. Each format-8 chain was followed using its encoded `next` stride; the 30-bit target field was interpreted as an offset from the kernelcache base `0xfffffff007000000`. The scan decoded **513,304 chained pointer slots** (430,507 authenticated) across the active segments.
+
+No chained pointer resolves to the Config C adapter at `0xfffffff0094a4df4`. No decoded target falls within 0x1000 bytes of that address. The closest distinct decoded target is `0xfffffff0094a5e7c`, 0x1088 bytes above the adapter; it appears in repeated slots and is not the adapter address.
+
+### Updated conclusion
+
+The prior raw-pointer scan was not sufficient to rule out authenticated/chained references. This pass now covers the kernelcache's actual format-8 chained-fixup metadata as well, and finds no pointer slot targeting the adapter. Combined with the earlier whole-executable `BL` and `ADRP` scans, there is currently no static reference from an ordinary direct call, a scanned ADRP page materialization, or a decoded chained pointer to `0x3ea4`.
+
+This still cannot prove that the adapter is unreachable: a function pointer could be synthesized at runtime, obtained through a mechanism outside these fixup chains, or selected through a generic dispatch mechanism. The adapter's `BTI c` entry instruction remains consistent with indirect-call use but does not identify a caller. The input `w2` contract and trust boundary therefore remain unknown.
+
+**Security status is unchanged:** no evidence shows attacker reachability, attacker control of `w2`, or a trust-decision bypass. Config C still performs a fixed-table SPKI comparison and the policy walker still intersects the resulting classification with requested bit `0x400000`. This is an unresolved call-path question, not a demonstrated vulnerability.

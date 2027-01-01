@@ -99,3 +99,28 @@ Candidate 2 should only be promoted from hypothesis if the research produces all
 - [Apple security content for iOS 17.0.1](https://support.apple.com/en-us/HT213926) — Apple's security update entry.
 - [The Apple Wiki: CVE-2023-41991](https://theapplewiki.com/wiki/CVE-2023-41991) — secondary technical summary of the multiple-signer behavior.
 - [AlfieCG24, The State of iOS Jailbreaking in 2025](https://github.com/alfiecg24/Presentations) — public presentation material discussing the historical CoreTrust multi-signer bug.
+
+
+## Initial binary audit checkpoint (iOS 27.0 / 24A437)
+
+The archived extraction artifact was retrieved and unpacked. It contains the raw `__TEXT_EXEC.__text` bytes and `LC_FUNCTION_STARTS` offsets for the iPhone14,5 27.0 image, so the next pass can be performed against the actual extracted binary rather than relying only on the earlier written summary.
+
+### First CMS-path function
+
+- Candidate top-level evaluation function begins at `__text + 0x3b5c` (function range `0x3b5c..0x3ea4`, 840 bytes).
+- It accepts eight register arguments and allocates a 0x550-byte local frame.
+- It calls the helper at `__text + 0x5a08` while preparing/parsing a DER structure, then later calls the helper at `__text + 0x5fdc`.
+- It also calls `__text + 0x47a8` on a path that consumes parsed certificate / signature-related state.
+- These call relationships make `0x3b5c` a useful starting point for the CMS evaluation data-flow audit, but they do not yet identify which argument or helper corresponds to a particular CMS signer.
+
+### Helpers requiring semantic identification
+
+- `__text + 0x5a08` is inside the function beginning at `0x59a4` (`0x59a4..0x5d3c`). The function initializes a certificate-like node with 0x130-byte records and linked-list fields, then iterates over records and links them into a list. This is consistent with certificate collection / chain preparation, but the exact structure and signer association still need confirmation.
+- `__text + 0x5fdc` is inside the function beginning at `0x5ec4` (`0x5ec4..0x60b0`). The caller passes a value derived from a bitmask and buffers holding parsed attributes. This helper processes a type value of 0x1d in one branch and writes a result into a structure at offset 0xb0. Its attribute semantics and relationship to CodeDirectory hash agility remain unconfirmed.
+- `__text + 0x47a8` is inside the function beginning at `0x4668` (`0x4668..0x47b0`). It accepts five non-null inputs, initializes a large temporary structure, parses a DER object, and invokes several subordinate helpers. Its precise role has not yet been established.
+
+### What this establishes — and what it does not
+
+This narrows the first audit targets to a concrete function and three helper regions in the 27.0 binary. No multi-signer loop, signer-to-certificate mismatch, unverified-signer acceptance, or CodeDirectory-hash mix-up has been demonstrated. The next static pass must identify the CMS ASN.1 fields and follow the same signer identity through verification, chain selection, and all output fields. Only then should controlled multi-signer fixtures be built.
+
+The extraction artifact used for this checkpoint was created by workflow run 50597459937 on branch `main` (commit `aff37c369f9b4ea9d5d040b262b97b4b70dcbd1e`). It is an older archived artifact, so this checkpoint is specifically tied to its iOS 27.0 / 24A437 binary; the current branch should regenerate a fresh artifact before relying on comparisons for later builds.

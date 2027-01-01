@@ -156,3 +156,56 @@ The archived ZIP was unpacked and both `textexec___text.bin` sections were wrapp
 **Assessment after this pass:** the audit is narrower and the call-site semantics are clearer, but Candidate 2 remains unconfirmed. The most useful next static step is to identify the producer of the entry array consumed by `0x59a4` and trace the x19 output fields from `0x5d60` / `0x5ec4` into their callers, then connect those fields to the signer verification and CodeDirectory return path. Do not treat parser success or a policy helper invocation as proof of a trust bypass.
 
 **Artifact provenance:** archived artifact ID `17354526290`, iPhone14,5 builds 27.0 (24A437) and 27.2 (24B119), extracted section files `textexec___text.bin`. This is a static audit only; no device execution or signature acceptance test was performed.
+
+
+## Third static pass: caller-side record-array trace (iOS 27.0)
+
+This pass used the archived raw `__TEXT_EXEC.__text` section and ARM64 disassembly. Function boundaries were checked against `LC_FUNCTION_STARTS`. The relevant call path is now more concrete, although its CMS semantic labels remain unproven.
+
+### Producer-side structure and bounds
+
+The function at `text+0x56b4` receives an output object in x0 and an input object in x1. It initializes a 0xc8-byte output record, copies scalar fields from the input, then reads:
+
+- input pointer at `x1+0x20`;
+- entry count at `x1+0x28`;
+- entry records at 16-byte strides.
+
+It rejects counts greater than four. For each entry it copies one 16-byte record into the output object's inline array beginning at `x0+0x28`, incrementing the output count at `x0+0x20`. Entries with either of the two loaded fields zero are skipped. The loop therefore creates a bounded, compacted list of at most four entries before the later conversion step.
+
+The function then prepares temporary parse/result structures and calls `text+0x59a4` at `text+0x58cc`, passing the newly built object as x4. This confirms the x4 object consumed by `0x59a4` is not an arbitrary unbounded external list: in this caller it is a locally initialized structure whose entry count has already been capped at four.
+
+### Record conversion and outputs
+
+Inside `text+0x59a4`:
+
+- it reads the entry count from `x4+0x20`;
+- reads the compacted entry array from `x4+0x28`;
+- for each entry, calculates a source span from the two 64-bit fields;
+- allocates/initializes a 0x130-byte destination record;
+- copies the bounded source span through helper `text+0x80f0`;
+- links the destination record into a list;
+- calls helper `text+0x12bc` after the entries have been converted.
+
+This establishes a bounded entry-list-to-record-list transformation for this caller. It does not establish that the entries are CMS SignerInfo records, certificate references, or CodeDirectory hashes. The 16-byte entry shape and the 0x130-byte destination record are not sufficient to assign those semantics.
+
+### Additional callers and their output fields
+
+- Caller `text+0x5d60` prepares a similar work area and invokes `0x59a4` at `0x5e74`. On success it copies fields from its temporary result into offsets `x19+0x88`, `x19+0x90`, and `x19+0xa4`.
+- Caller `text+0x5ec4` invokes `0x59a4` at `0x5fdc`. On success it derives a 3-bit value from `[x19+0x18]` and calls `0x9b38` with type `0x1d`. The helper's output is written to `x19+0xb0`; if the first call fails, that field is cleared and the helper is retried with null optional arguments.
+- Caller `text+0x63fc` invokes `0x59a4` at `0x6598`, then checks a parsed type field equals 3 and validates a pair of length/offset values before returning two output pointers. This is consistent with another typed-object extraction path, but not enough to identify the object as signer data.
+
+### Relation to the top-level evaluator
+
+The top-level routine at `text+0x3b5c` has a separate direct path: it calls DER parser `0x9564` with mode 4, performs certificate/chain preparation through `0x9798`, calls the chain builder at `0x97d8`, then calls `0x9b38` with type `0x0c`. On success it calls `0x8304` with the selected record and caller-supplied objects. This is the clearest current path connecting parsed input to chain evaluation, but the current disassembly does not prove that the record list built by `0x59a4` is the signer list consumed by this top-level path.
+
+### Cross-version check
+
+The archived 27.0 and 27.2 text sections have the same relevant function starts and call-site layout for `0x56b4`, `0x59a4`, `0x5d60`, `0x5ec4`, and `0x63fc`. The repository's prior diff identifies only the path-length parser and chain-builder as changed functions in this comparison. No signer-binding-specific change has been identified in these paths.
+
+### Assessment
+
+The producer trace rules out one simplistic concern: the entry list passed by the `0x56b4` caller is explicitly capped at four and copied into a bounded local structure before conversion. That is not proof of safe signer binding; it only describes this one list-construction path. No evidence currently shows that one signer's certificate is used with another signer's signature result, CodeDirectory hash, or policy flags. Candidate 2 remains an audit hypothesis, not a demonstrated vulnerability.
+
+**Next static target:** inspect the caller of `0x56b4` and the parser at `0x2768` to identify the 16-byte entry fields and their source ASN.1 tags. In parallel, trace `0x8304` and its caller-visible outputs to determine whether they carry signer-verification results or CodeDirectory material. Do not infer signer identity from structure size or function naming.
+
+**Method note:** this pass is static disassembly of the archived 27.0 binary. No runtime invocation, signature acceptance, or trust-store modification was performed.

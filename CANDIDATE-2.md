@@ -209,3 +209,28 @@ The producer trace rules out one simplistic concern: the entry list passed by th
 **Next static target:** inspect the caller of `0x56b4` and the parser at `0x2768` to identify the 16-byte entry fields and their source ASN.1 tags. In parallel, trace `0x8304` and its caller-visible outputs to determine whether they carry signer-verification results or CodeDirectory material. Do not infer signer identity from structure size or function naming.
 
 **Method note:** this pass is static disassembly of the archived 27.0 binary. No runtime invocation, signature acceptance, or trust-store modification was performed.
+
+
+## Fourth static pass: parser wrapper and downstream extraction helper
+
+### Parser wrapper at `text+0x2768`
+
+The wrapper at `0x2768` forwards its primary input and mode argument into `0x2520`, supplying two stack-backed output slots. The caller at `0x55a4` prepares a small descriptor with a one-byte mode/flag field and fixed constant-backed parameters, then calls `0x2768`. The wrapper itself does not enumerate CMS signers or compare signer identities; it is a lower-level parsing/decoding layer.
+
+This identifies the immediate producer path for the object later copied by `0x56b4`, but the exact ASN.1 schema and meaning of its 16-byte entries still require tracing `0x2520` and its tag-dispatch helpers. No CMS `SignerInfo` OID or signer identifier has been conclusively tied to this path.
+
+### Downstream helper at `text+0x8304`
+
+The helper at `0x8304` accepts a record pointer and two output pointers. It checks a field at record offset `+0x60`, constructs a bounded descriptor over the record's `+0x58..+0x68` region, and delegates to `0x8100`. On success it copies the two values returned by `0x8100` to the caller's output locations.
+
+This is consistent with extracting a bounded byte span / parsed item from a record. The helper does not itself perform certificate-chain validation or cryptographic signature verification. The top-level evaluator's call to `0x8304` therefore appears to retrieve a parsed field from the selected record before returning it to its caller; the field's security meaning remains unresolved.
+
+### Updated data-flow boundary
+
+The static trace now establishes:
+- a parser wrapper (`0x2768` → `0x2520`) feeding a caller that constructs a bounded entry list (`0x56b4`);
+- a conversion routine (`0x59a4`) that turns those entries into linked 0x130-byte records;
+- separate callers that copy selected record fields or pass parsed state into policy evaluation;
+- a top-level evaluator (`0x3b5c`) that independently performs chain construction and policy evaluation, then extracts a parsed field through `0x8304`.
+
+It still does **not** establish that these objects represent CMS signers, that multiple signers are evaluated independently, or that a CodeDirectory hash can be sourced from a different signer than the certificate used for trust. Candidate 2 remains unconfirmed.

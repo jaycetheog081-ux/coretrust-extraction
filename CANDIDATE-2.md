@@ -1167,3 +1167,71 @@ The new evidence narrows the likely route:
 The most productive next step is to resolve `_coretrust_interface_register` from the kernel's symbol metadata and trace its implementation and callers, then inspect the interface structure it registers for function pointers into CoreTrust. Until that is done, the caller and trust boundary for `w2` remain unknown.
 
 **Security conclusion:** no attacker-controlled path to the adapter and no trust bypass have been demonstrated. Config C's fixed-SPKI match and requested-policy intersection remain part of the observed path.
+
+
+## Twenty-fourth static pass: resolve the CoreTrust registration API contract (iOS 27.0 artifact)
+
+This pass follows the _coretrust_interface_register symbol-name lead into the public XNU interface definition and implementation, then compares that contract with the extracted CoreTrust adapter.
+
+### 1. Public XNU interface contract
+
+The public XNU libkern/libkern/coretrust/coretrust.h defines coretrust_t as a seven-entry function-pointer table:
+
+| Offset on arm64 | Callback |
+|---:|---|
+| +0x00 | CTEvaluateAMFICodeSignatureCMS |
+| +0x08 | CTEvaluateAMFICodeSignatureCMSPubKey |
+| +0x10 | CTEvaluateProvisioningProfile |
+| +0x18 | CTParseKey |
+| +0x20 | CTParseAmfiCMS |
+| +0x28 | CTVerifyAmfiCMS |
+| +0x30 | CTVerifyAmfiCertificateChain |
+
+The table is therefore 0x38 bytes when built for arm64. The header declares a registration function taking a const coretrust_t pointer. Its documented purpose is to register the CoreTrust kext interface for use by the kernel proper. The header says registration may occur only once and must happen before late-const is applied to kernel memory.
+
+### 2. Registration implementation in the public XNU source
+
+The matching public XNU implementation in libkern/coretrust/coretrust.c is short:
+
+- the global coretrust interface pointer is initialized to NULL;
+- coretrust_interface_register(ct) checks whether coretrust is already non-null;
+- if already set, it panics with “coretrust interface already set”;
+- otherwise it stores the supplied ct pointer in the global.
+
+The published implementation does not individually validate the seven callback fields. This is consistent with a trusted, boot-time kernel-extension registration boundary, not a general-purpose user-controlled registration interface. This source is used as an interface-contract reference; it is not claimed to be an exact source match for the iOS 27.0 kernel binary.
+
+### 3. What the iOS 27.0 kernelcache itself confirms
+
+- The decompressed kernelcache __LINKEDIT symbol-name region contains the exact string _coretrust_interface_register at file offset 0x3f7056d.
+- The top-level kernelcache has no ordinary LC_SYMTAB or LC_DYSYMTAB command, and the string occurrence is in a compact symbol-name region. Its file offset is not a function address.
+- The CoreTrust prelink record identifies com.apple.kext.CoreTrust and lists com.apple.kpi.libkern as a dependency, consistent with use of the kernel libkern interface.
+- These facts establish that the registration symbol is part of the kernelcache's symbol metadata and that CoreTrust depends on libkern. They do not yet resolve the symbol to a 27.0 VM address or identify the call instruction in CoreTrust.
+
+### 4. Does Config C adapter match one of the seven callbacks?
+
+The adapter at __text+0x3ea4 accepts five arguments and forwards them into the common evaluator, with a fixed evaluator mode and Config C. The public interface has two five-argument callback types:
+
+- CTEvaluateProvisioningProfile;
+- CTVerifyAmfiCertificateChain.
+
+Argument count alone cannot distinguish these. The adapter's policy configuration and evaluator behavior make certificate-chain verification a plausible semantic match, but that remains an inference until the registered table is located or the adapter is tied to a named callback through a verified caller/table reference. It would be incorrect to label __text+0x3ea4 as either callback based only on its arity.
+
+### 5. Caller and trust-boundary status
+
+The source-level registration API clarifies the intended architecture: the kernel stores a pointer to a CoreTrust-supplied callback table, and kernel consumers call through that interface. However, this pass has not yet found the table address in the 27.0 binary, tied any of its seven entries to __text+0x3ea4, or resolved the 27.0 registration callsite. The compact __LINKEDIT symbol-name encoding remains unresolved, so the symbol string cannot be used as an address.
+
+The incoming w2 value to the Config C adapter therefore remains unexplained. We still do not know whether it corresponds to a public callback argument, a kernel-internal mode, or a wrapper-specific selector.
+
+### 6. Security assessment and next binary step
+
+This registration API is designed for a one-time kernel-extension interface handoff. The public implementation's single-registration guard does not, by itself, demonstrate an exploitable weakness: no untrusted caller, attacker-controlled callback table, or way to replace the registered interface has been found.
+
+The next discriminating binary task is to identify the CoreTrust callback table and its initializer/registration call path in the 27.0 kernelcache, then compare all seven table entries against the extracted CoreTrust function starts. Until the table or callsite is recovered, the relationship between the Config C adapter and the registered interface remains unproven.
+
+**Conclusion:** the registration architecture is now understood from the public XNU contract, but the 27.0 binary caller/table mapping is still open. No attacker reachability, w2 control by untrusted input, or CoreTrust trust bypass has been demonstrated.
+
+### References
+
+- XNU coretrust.h — public interface and seven callback types: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/libkern/libkern/coretrust/coretrust.h
+- XNU coretrust.c — one-time registration implementation: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/libkern/coretrust/coretrust.c
+- XNU kmod.h — kernel-extension start/stop interface definitions: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/mach/kmod.h

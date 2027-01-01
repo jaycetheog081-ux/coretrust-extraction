@@ -900,15 +900,15 @@ This pass revisits the `0x3b5c` evaluator's calling convention and traces its wr
 At evaluator entry (`0x3b5c`), the function saves the register arguments:
 - `x2 -> x22`
 - `x6 -> x23`
-- `x7 -> x21)
+- `x7 -> x21`
 
-It initially copies `x3` into `x24`, but that value is not the one used to construct the policy context. At `0x3d30`, the function executes `ldr x24, [x29, #0x20]`. Given the prologue's frame layout, this is the **11th argument** (the third 8-byte stack argument, at entry-SP + 0x10). The subsequent context loads at `0x3d4c`, `0x3d54), and `0x3d68..0x3d84` therefore read from that stack argument.
+It initially copies `x3` into `x24`, but that value is not the one used to construct the policy context. At `0x3d30`, the function executes `ldr x24, [x29, #0x20]`. Given the prologue's frame layout, this is the **11th argument** (the third 8-byte stack argument, at entry-SP + 0x10). The subsequent context loads at `0x3d4c`, `0x3d54`, and `0x3d68..0x3d84` therefore read from that stack argument.
 
 The policy-config object's relevant layout is:
-- bytes `+0x00..+0x0f): copied as a 16-byte policy vector; its second qword becomes the `context+8` requested-policy mask;
-- byte `+0x10): low bit copied to `context+0x10`;
-- bytes `+0x12), `+0x13), and `+0x14): low bits copied to corresponding context bytes;
-- qword `+0x20) and adjacent fields: used by later per-record policy handling, not by the SPKI table gate itself.
+- bytes `+0x00..+0x0f`: copied as a 16-byte policy vector; its second qword becomes the `context+8` requested-policy mask;
+- byte `+0x10`: low bit copied to `context+0x10`;
+- bytes `+0x12`, `+0x13`, and `+0x14`: low bits copied to corresponding context bytes;
+- qword `+0x20` and adjacent fields: used by later per-record policy handling, not by the SPKI table gate itself.
 
 This corrects the previous shorthand that described the config object as the original `x3` input. The object is supplied as a stack argument by the wrapper.
 
@@ -916,25 +916,25 @@ This corrects the previous shorthand that described the config object as the ori
 
 The direct wrapper at `0x374`:
 - forwards its first two register arguments;
-- moves its incoming `x2) and `x3) to evaluator arguments `x4) and `x5);
-- sets evaluator `w2=0), `w3=1), `x6=0), and `x7=0);
-- passes a static config object at `__TEXT.__const + 0x588` as stack argument 11 (the pointer is stored at the caller's `[sp+0x10])).
+- moves its incoming `x2` and `x3` to evaluator arguments `x4` and `x5`;
+- sets evaluator `w2=0`, `w3=1`, `x6=0`, and `x7=0`;
+- passes a static config object at `__TEXT.__const + 0x588` as stack argument 11 (the pointer is stored at the caller's `[sp+0x10]`).
 
-The related wrapper at `0x3c0) also supplies the static config object at `__TEXT.__const + 0x588`, but creates stack-local output descriptors for the evaluator's earlier parsing/result path. It sets `w2=0), `w3=1), `x6=0), and `x7=0).
+The related wrapper at `0x3c0` also supplies the static config object at `__TEXT.__const + 0x588`, but creates stack-local output descriptors for the evaluator's earlier parsing/result path. It sets `w2=0`, `w3=1`, `x6=0`, and `x7=0`.
 
 Other wrappers select different static config objects:
-- the call path around `0x5b0..0x614` supplies `__TEXT.__const + 0x5c0` and uses `w2=0), `w3=1), `x6=x7=0);
-- the path around `0x658..0x6b4` also supplies `__TEXT.__const + 0x5c0`, but uses `w2=1), `w3=1), and forwards its incoming optional pointers in `x6/x7);
-- the path around `0x510` and `0x56c` uses a different configuration and passes `w2=1), `w3=1), with incoming optional values forwarded in `x6/x7).
+- the call path around `0x5b0..0x614` supplies `__TEXT.__const + 0x5c0` and uses `w2=0`, `w3=1`, `x6=x7=0`;
+- the path around `0x658..0x6b4` also supplies `__TEXT.__const + 0x5c0`, but uses `w2=1`, `w3=1`, and forwards its incoming optional pointers in `x6/x7`;
+- the path around `0x510` and `0x56c` uses a different configuration and passes `w2=1`, `w3=1`, with incoming optional values forwarded in `x6/x7`.
 
-The wrapper at `0x3ea4` is another adapter: it moves its incoming `x3) and `x4) to `x4/x5), installs a static callback descriptor at stack argument 11, sets `w3=1), and clears `x6/x7). Its incoming `w2) is retained.
+The wrapper at `0x3ea4` is another adapter: it moves its incoming `x3` and `x4` to `x4/x5`, installs a static callback descriptor at stack argument 11, sets `w3=1`, and clears `x6/x7`. Its incoming `w2` is retained.
 
 ### 3. Exact derivation of the second SPKI-set gate
 
 At `0x3d38..0x3d64`, the evaluator:
 1. tests whether saved `x23` (original `x6`) is zero;
 2. if it is nonzero, tests whether saved `x21` (original `x7`) is zero;
-3. uses `CSINC` to store `context[0x11] = w22) (original `w2`) if either optional pointer is null, otherwise stores `1).
+3. uses `CSINC` to store `context[0x11] = w22` (original `w2`) if either optional pointer is null, otherwise stores `1`.
 
 In compact form:
 
@@ -943,17 +943,17 @@ context[0x11] = (!x6 || !x7) ? (uint8_t)w2 : 1;
 ```
 
 This gives concrete wrapper behavior:
-- wrappers passing `w2=0) and `x6=x7=0) disable the second 20-key set (`context[0x11]=0));
-- wrappers passing `w2=1) enable it even when both optional pointers are null;
-- wrappers forwarding two non-null optional pointers enable it regardless of `w2).
+- wrappers passing `w2=0` and `x6=x7=0` disable the second 20-key set (`context[0x11]=0`);
+- wrappers passing `w2=1` enable it even when both optional pointers are null;
+- wrappers forwarding two non-null optional pointers enable it regardless of `w2`.
 
-The first set remains controlled by `config[0x10] & 1), which the evaluator copies into `context[0x10]`. The second set therefore reflects a combination of the static config object's feature bit and the wrapper's mode/optional-argument state.
+The first set remains controlled by `config[0x10] & 1`, which the evaluator copies into `context[0x10]`. The second set therefore reflects a combination of the static config object's feature bit and the wrapper's mode/optional-argument state.
 
 ### 4. What this says about the 20 + 20 split
 
-The split is not simply a static distinction between two certificate generations: the evaluator can enable or disable the second half based on wrapper-selected mode and optional arguments. The same 40-key table and same classification mask are used in both halves. The strongest defensible interpretation is that the second half is an additional policy-key set enabled only in certain evaluator modes.
+The split is not simply a static distinction between two certificate generations: the evaluator can enable or disable the second half based on wrapper-selected mode and optional-argument state. The same 40-key table and same classification mask are used in both halves. The strongest defensible interpretation is that the second half is an additional policy-key set enabled only in certain evaluator modes.
 
-The static config objects at `__TEXT.__const + 0x588` and `+0x5c0` are now identified as the source of the copied policy vector and its feature byte, but their human-readable policy names remain unknown. The next step is to decode those constant objects and map each wrapper to its exported/parent call path. That may reveal whether the modes correspond to a specific certificate validation API or internal policy variant.
+The static config objects at `__TEXT.__const + 0x588` and `+0x5c0` are now identified as the source of the copied policy vector and its feature byte, but their human-readable policy names remain unknown. The next step is to decode those constant objects and map each wrapper to its exported/parent call path. That may reveal whether the modes correspond to a specific certificate-validation API or internal policy variant.
 
 ### 5. Security assessment
 

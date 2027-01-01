@@ -1235,3 +1235,104 @@ The next discriminating binary task is to identify the CoreTrust callback table 
 - XNU coretrust.h — public interface and seven callback types: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/libkern/libkern/coretrust/coretrust.h
 - XNU coretrust.c — one-time registration implementation: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/libkern/coretrust/coretrust.c
 - XNU kmod.h — kernel-extension start/stop interface definitions: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/mach/kmod.h
+
+
+## Twenty-fifth static pass: recover the seven-entry CoreTrust callback table and registration path (iOS 27.0)
+
+This pass resolves the registration/table question in the actual iOS 27.0 kernelcache. It also corrects a 0x4000 base-address error in the earlier chained-pointer decoding.
+
+### 1. Chained-pointer base correction
+
+The kernelcache root Mach-O maps its __TEXT segment at VM address 0xfffffff007004000. For DYLD_CHAINED_PTR_64_KERNEL_CACHE entries in this artifact, use that image base when adding the 30-bit target field. The earlier pass used the page-aligned value 0xfffffff007000000, shifting every decoded target 0x4000 too low.
+
+The corrected base is independently consistent with two strong binary matches:
+
+- The seven chained pointers at the CoreTrust interface object resolve exactly to seven CoreTrust LC_FUNCTION_STARTS entries, each beginning with BTI c and PACIBSP.
+- The authenticated import used by the CoreTrust initializer resolves exactly to the kernel routine that checks/stores the registered CoreTrust interface pointer and contains the “coretrust interface already set” panic path.
+
+The earlier pass's decoded target addresses and its claim that no chained target fell within 0x1000 of the Config C adapter are withdrawn. The scan count remains 513,304 decoded chained-pointer slots, including 430,507 authenticated slots; the target addresses must be interpreted using the corrected base.
+
+### 2. CoreTrust interface object located
+
+The CoreTrust image contains a 0x38-byte table at:
+
+- VM address: 0xfffffff007f56e20
+- Section: CoreTrust __DATA_CONST.__const
+- Offset within that section: 0x3878
+- Layout: seven consecutive 64-bit function pointers, at offsets 0x00 through 0x30
+
+All seven slots are authenticated chained pointers. With the corrected kernelcache base, they resolve as follows:
+
+| coretrust_t offset | Public callback field | CoreTrust __text offset | Resolved VM address | Signature arity |
+|---:|---|---:|---|---:|
+| +0x00 | CTEvaluateAMFICodeSignatureCMS | +0x5290 | 0xfffffff0094a61e0 | 12 |
+| +0x08 | CTEvaluateAMFICodeSignatureCMSPubKey | +0x52d8 | 0xfffffff0094a6228 | 10 |
+| +0x10 | CTEvaluateProvisioningProfile | +0x55a4 | 0xfffffff0094a64f4 | 5 |
+| +0x18 | CTParseKey | +0x3884 | 0xfffffff0094a47d4 | 4 |
+| +0x20 | CTParseAmfiCMS | +0x614c | 0xfffffff0094a709c | 10 |
+| +0x28 | CTVerifyAmfiCMS | +0x628c | 0xfffffff0094a71dc | 8 |
+| +0x30 | CTVerifyAmfiCertificateChain | +0x6358 | 0xfffffff0094a72a8 | 5 |
+
+The table order matches the seven fields in the public XNU coretrust_t definition. The decoded destinations are all recorded function starts in the extracted CoreTrust __TEXT_EXEC.__text section. Their entry instructions and register/stack argument use agree with the callback signatures in coretrust.h. This is a direct binary mapping, not an inference based only on function arity.
+
+### 3. CoreTrust registration callsite recovered
+
+The CoreTrust initialization routine begins at __text+0x4ed8. At __text+0x4f00 and +0x4f04 it constructs x0 as the address 0xfffffff007f56e20, the seven-entry table above. At __text+0x4f08 it calls the authenticated import stub at __text+0xb0a4.
+
+That stub is entry 30 in __TEXT_EXEC.__auth_stubs (section offset +0x1e0). It loads its authenticated target from the CoreTrust __DATA_CONST.__auth_got slot at VM address 0xfffffff007f57958. The raw chained pointer is 0x80110000038c5754. Applying the corrected base 0xfffffff007004000 resolves it to:
+
+0xfffffff00a8c9754
+
+This is the kernel's CoreTrust registration routine in the kernel __TEXT_EXEC region.
+
+### 4. Registration implementation independently confirmed
+
+The routine at 0xfffffff00a8c9754 begins with BTI c and performs the expected one-time registration operation:
+
+1. Load the global CoreTrust interface pointer from 0xfffffff007c1f3d0.
+2. If it is already non-null, take the panic path.
+3. Otherwise store the incoming x0 table pointer at 0xfffffff007c1f3d0.
+4. Return.
+
+The panic path references the kernelcache string “coretrust interface already set @%s:%d” and the source filename coretrust.c. This matches the public XNU implementation in libkern/coretrust/coretrust.c, which checks whether the global coretrust pointer is already set, panics if so, and otherwise stores the supplied table pointer.
+
+Together, the callsite, the authenticated import target, the global-pointer store, and the seven-entry object establish the actual iOS 27.0 registration path.
+
+### 5. Config C adapter is not one of the registered callbacks
+
+The adapter at CoreTrust __text+0x3ea4 is a function start, but it is not any of the seven entries in the registered coretrust_t table. The registered five-argument callbacks are instead:
+
+- CTEvaluateProvisioningProfile at __text+0x55a4;
+- CTVerifyAmfiCertificateChain at __text+0x6358.
+
+Therefore, the earlier suggestion that the __text+0x3ea4 adapter might itself be one of those two public callbacks is superseded. Its exact role and incoming w2 contract remain unresolved.
+
+With the corrected pointer base:
+
+- no decoded chained pointer targets __text+0x3ea4;
+- no direct BL in the kernel __TEXT_EXEC or __TEXT_BOOT_EXEC executable segments targets the adapter;
+- no ADRP instruction in those executable segments materializes the adapter's page;
+- the nearest decoded chained-pointer target is 0xfffffff0094a47d4, which is the registered CTParseKey callback, 0x620 bytes before the adapter. This is not a reference to the adapter.
+
+A page-looking ADRP instruction pattern was also found in the non-sectioned __PRELINK_TEXT region, but the surrounding bytes do not form a coherent executable instruction sequence; it is treated as a data false positive, not as a caller.
+
+These bounded negative results do not prove the adapter is unreachable. A runtime-generated pointer or a dispatch mechanism outside the examined static references remains possible. The important correction is that the adapter is not part of the seven-entry public CoreTrust interface table.
+
+### 6. Updated security assessment
+
+The binary registration architecture is now confirmed:
+
+- CoreTrust supplies a fixed seven-entry authenticated callback table.
+- The kernel accepts that table through a one-time registration function.
+- The kernel stores the pointer in a global and panics on a second registration.
+- The registered callback functions are now mapped to their public interface names and signatures.
+
+No attacker-controlled registration path, callback-table replacement, control of the Config C adapter's w2 argument, or trust-decision bypass has been demonstrated. The adapter remains a separate unresolved internal entrypoint, not a confirmed public callback.
+
+**Conclusion:** the CoreTrust callback table and its registration call are recovered from the iOS 27.0 binary. The earlier chained-pointer base error is corrected here. Candidate 2 remains an audit hypothesis; this pass does not demonstrate a vulnerability.
+
+### References
+
+- XNU coretrust.h — callback typedefs, coretrust_t field order, and registration declaration: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/libkern/libkern/coretrust/coretrust.h
+- XNU coretrust.c — global pointer, one-time registration check, panic, and store: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/libkern/coretrust/coretrust.c
+- dyld fixup-chains.h — DYLD_CHAINED_PTR_64_KERNEL_CACHE pointer layout: https://github.com/apple-oss-distributions/dyld/blob/fd8d0c4d52320ebf64db34f3cb280310d905c5ae/include/mach-o/fixup-chains.h

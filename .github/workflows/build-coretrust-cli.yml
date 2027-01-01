@@ -1,0 +1,41 @@
+name: Build CoreTrust CLI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Check out extraction research
+        uses: actions/checkout@v4
+
+      - name: Install linker
+        run: brew install ldid
+
+      - name: Check out CoreTrust CLI
+        uses: actions/checkout@v4
+        with:
+          repository: alfiecg24/coretrust_cli
+          path: coretrust_cli
+
+      - name: Build macOS and iOS arm64 tools
+        working-directory: coretrust_cli
+        run: |
+          make
+          file output/coretrust_cli output/ios/coretrust_cli
+          mkdir -p ../dist
+          cp output/coretrust_cli ../dist/coretrust_cli-macos
+          cp output/ios/coretrust_cli ../dist/coretrust_cli-ios-arm64
+
+      - name: Publish build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: coretrust-cli-\${{ github.run_number }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7

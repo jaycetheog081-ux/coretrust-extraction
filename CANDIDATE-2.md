@@ -958,3 +958,77 @@ The static config objects at `__TEXT.__const + 0x588` and `+0x5c0` are now ident
 ### 5. Security assessment
 
 This is still policy-selection logic. It does not show that an unverified public key is accepted, that a CMS signer can be detached from its verified certificate, or that a CodeDirectory can be substituted. No bypass is demonstrated.
+
+
+## Nineteenth static pass: decode the three evaluator configuration objects (iOS 27.0)
+
+The previous pass located the configuration pointers in `__DATA_CONST.__const`. This pass resolves their actual addresses and compares their fields and referenced data. This is the most important result so far for determining when the 40-entry SPKI classifier is active.
+
+### 1. Exact configuration object locations and leading fields
+
+The three objects used by the wrappers are:
+
+| Object | VM address | `__DATA_CONST.__const` offset |
+|---|---:|---:|
+| Config A | `0xfffffff007f53588` | `+0x0000` |
+| Config B | `0xfffffff007f535c0` | `+0x0038` |
+| Config C | `0xfffffff007f56b48` | `+0x35c0` |
+
+The leading fields, interpreted as little-endian values, are:
+
+| Field | Config A | Config B | Config C |
+|---|---:|---:|---:|
+| `+0x00` | `3` | `3` | `3` |
+| `+0x08` | `0` | `0` | `0x400000` |
+| `+0x10` low byte | `0` | `0` | `1` |
+| `+0x14` low byte | `1` | `1` | `1` |
+
+These bytes directly feed the policy context in the evaluator. In particular, the value at config `+0x08` becomes the requested-policy mask at context `+8), and config `+0x10` controls whether the first 20 SPKI entries are examined.
+
+### 2. Referenced data behind Config A and Config B
+
+Config A and B have the same general pointer layout, but their `+0x18` pointer resolves to different three-entry descriptor arrays:
+
+- Config A: `__DATA_CONST.__const + 0x3d28`
+- Config B: `__DATA_CONST.__const + 0x3e88`
+
+Each array contains three bounded byte spans. The first two are a 97-byte uncompressed P-384 EC point and a 120-byte DER SubjectPublicKeyInfo containing that same point; the third is a 20-byte digest. Config A and B contain different point/SPKI/digest values.
+
+Their `+0x20` and `+0x28` pointers resolve to two eight-entry arrays of ASN.1 OID byte descriptors at `__DATA_CONST.__const + 0x2678` and `+0x2698`. The entries include EC algorithm/curve identifiers, SHA-512, the ML-DSA-87/RSA-3072-PSS composite OID family, and SHA-1-related identifiers. The `+0x30` pointer resolves to a shared OID byte table at `__TEXT.__const + 0x1f80`, containing common X.509 extension OIDs and Apple private OID bytes.
+
+This identifies the referenced data structurally. It does **not** establish the human-readable name or intended trust role of either P-384 key record.
+
+### 3. Config C is the SPKI-enabled, mask-constrained configuration
+
+Config C differs materially:
+- its requested-policy mask is exactly `0x400000`;
+- its `+0x10` low bit is set, enabling the first 20 SPKI entries;
+- its `+0x14` low bit is also set;
+- its four data pointers at `+0x18), `+0x20), `+0x28), and `+0x30` all resolve to the shared OID byte table at `__TEXT.__const + 0x1f80`.
+
+The SPKI classifier's match path ORs `0x0003d8e30653fff8` into the record classification field. That mask **does contain bit `0x400000`**. The policy walker later intersects the chain-wide classification with the caller's requested mask. Therefore, for Config C, the SPKI match can supply the exact requested bit used by the policy-context intersection.
+
+The evaluator wrapper at `0x3ea4` passes Config C as its stack configuration argument, sets `w3=1), clears optional `x6/x7), and forwards its incoming `w2). Consequently:
+- incoming `w2=0`: first 20 SPKI entries are enabled, second 20 disabled;
+- incoming `w2=1`: both 20-entry groups are enabled.
+
+No direct `bl 0x3ea4` callsite appears in the extracted CoreTrust text, so the caller/API path that supplies this wrapper's `w2` remains unresolved. It may be reached indirectly or from outside this extracted function body; that is not proven here.
+
+### 4. Reinterpretation of the other wrappers
+
+The common wrappers using Config A or Config B pass configurations whose `+0x08) mask is zero and whose `+0x10) byte is zero. For those paths:
+- the SPKI loops are disabled at their first gate;
+- the requested-mask intersection is skipped when the context mask is zero (the walker explicitly tests for a zero mask before enforcing the intersection).
+
+This means the 40-entry table is not universally active in every CoreTrust evaluation. It is a conditional classifier used by at least one distinct configuration path, with Config C being the concrete SPKI-enabled configuration identified in this pass.
+
+### 5. Security interpretation
+
+This is stronger evidence that the SPKI table is part of an intentional, narrowly scoped policy mode: Config C requests bit `0x400000`, and a matching SPKI can contribute that bit to the chain classification. The other common configurations do not activate this classifier.
+
+That is not itself a bug. The key unresolved questions are now more focused:
+1. What exported or indirect caller reaches wrapper `0x3ea4`, and what controls its incoming `w2`?
+2. Which certificate-chain records can be classified by this Config C path?
+3. Can attacker-controlled certificate material cause the required bit to be set without satisfying the intended SPKI/policy constraints?
+
+Until those are answered and a negative trust test can be made to pass unexpectedly, Candidate 2 remains an unconfirmed policy-path lead—not a demonstrated CoreTrust bypass.

@@ -1,0 +1,554 @@
+# Candidate 2: CMS signer / CodeDirectory binding inconsistency
+
+**Status:** Unconfirmed audit hypothesis  
+**Target:** `com.apple.kext.CoreTrust`, iPhone14,5 kernelcache builds iOS 27.0 (24A437), 27.0.1 (24A446), 27.2 (24B119), 27.2.1 (24B156), and 27.3 (24C69)  
+**Potential impact if confirmed:** Code-signature validation bypass; severity could be high  
+**Current evidence level:** Historical precedent plus a defined audit question. No 27.x defect has yet been demonstrated.
+
+## Executive summary
+
+Candidate 2 investigates whether CoreTrust's CMS evaluation path consistently binds all security decisions to the same `SignerInfo`: certificate-chain validation, signer identity, CodeDirectory hash extraction, hash-agility metadata, and policy flags.
+
+The concern is motivated by CVE-2023-41991, a historical Apple certificate-validation issue that allowed a malicious app to bypass signature validation. Public technical descriptions of that bug report inconsistent handling of multiple CMS signers: validation state, returned CodeDirectory hashes, and App Store policy decisions were not all associated with the same signer.
+
+**This is a regression-audit hypothesis, not a claim that CVE-2023-41991 is present in iOS 27.** The current 27.x static-diff findings do not demonstrate a multi-signer flaw. In particular, the previously observed 27.0-to-27.2 changes concern certificate path-length handling and chain-builder iteration limits; they do not establish anything about signer binding.
+
+## Historical reference: CVE-2023-41991
+
+Apple's CVE record describes a certificate-validation issue that could let a malicious app bypass signature validation. Apple lists fixes in iOS/iPadOS 16.7 and macOS Ventura 13.6. Apple also reported awareness of possible active exploitation before iOS 16.7.
+
+Public technical analyses describe the underlying CoreTrust behavior as a multi-signer CMS inconsistency. In simplified terms, different parts of the evaluation process could use information associated with different signers—for example, certificate trust decisions, CodeDirectory hashes returned to AMFI, and policy decisions such as the App Store fast path. Those mismatched associations could make a signature appear acceptable even though the code being validated was not authorized by the trusted signer.
+
+The exact historical implementation details in this document are based on public secondary technical material; Apple's CVE entry itself gives the impact and fixed versions, not a full root-cause analysis.
+
+## Candidate 2 research question
+
+Does any iOS 27.x CoreTrust path still permit security-relevant values from one CMS signer to influence a decision or output attributed to another signer?
+
+The audit should trace the data flow, not merely look for multiple signers or compare function names. Specifically:
+
+1. How the CMS parser enumerates `SignerInfo` entries.
+2. How each signer is matched to its certificate (issuer/serial or subject-key identifier).
+3. Whether signature verification status is maintained independently for each signer.
+4. Which signer certificate is passed to chain construction and trust evaluation.
+5. Which signer's signed attributes and CodeDirectory-related values are parsed.
+6. Which CodeDirectory hash(es) are returned to the caller.
+7. How policy flags and special signing classifications are derived.
+8. Whether hash-agility attributes are associated with the same verified signer and CodeDirectory.
+9. What happens with duplicate, reordered, unsupported, invalid, or partially valid signer entries.
+
+A candidate bug would require a demonstrable mismatch in the data flow and a caller that treats the mismatched outputs as authoritative. A parser accepting multiple signers, by itself, is not a vulnerability.
+
+## Existing 27.x extraction context
+
+The repository's current static comparison covers the iPhone14,5 CoreTrust image:
+
+| iOS | Build | Existing extraction result |
+|---|---|---|
+| 27.0 | 24A437 | Baseline |
+| 27.0.1 | 24A446 | CoreTrust `__text` identical to 27.0 |
+| 27.2 | 24B119 | First observed changes in this comparison window |
+| 27.2.1 | 24B156 | CoreTrust `__text` identical to 27.2 |
+| 27.3 | 24C69 | Normalized functions reported identical to 27.2.1; layout/relocation differences |
+
+The already documented 27.0-to-27.2 changes are:
+- `basicConstraints.pathLenConstraint` is clamped to 15.
+- The certificate-chain builder gains a 16-iteration limit and returns `0x8000b` at the limit.
+- The constant/policy data gains OID `1.2.840.113635.100.8.7`.
+
+These are separate findings. None is currently evidence of Candidate 2.
+
+## Evidence required before calling this a vulnerability
+
+Candidate 2 should only be promoted from hypothesis if the research produces all of the following:
+
+- **Code evidence:** exact function addresses and disassembly showing how signer state, certificate identity, CodeDirectory hashes, and policy outputs flow through the 27.x implementation.
+- **Mismatch evidence:** a concrete path where values from distinct signers can be mixed, or where an unverified signer can supply data used for an accepted result.
+- **Caller evidence:** proof that the relevant caller (including AMFI-facing evaluation) consumes the mismatched output in a security-sensitive way.
+- **Version evidence:** exact device/build or kernelcache build identifiers and a comparison against the patched historical behavior.
+- **Reproducibility:** a controlled test result with exact input fixture hashes, OS build, return status, and observed outputs. A normal trust failure or a successful parser return alone is insufficient.
+- **Scope confirmation:** determine whether the behavior exists in the kernel extension, a userland framework implementation, or both. Do not treat a userland result as proof about the kernel without verifying implementation equivalence for that build.
+
+## Safe research and test plan
+
+1. Locate the top-level CMS evaluation function and all routines it calls for signer enumeration, signer/certificate matching, signature verification, chain validation, CodeDirectory extraction, and policy-flag generation.
+2. Produce annotated call graphs and data-flow notes for 27.0 and 27.2; include 27.3 if its extracted image is available.
+3. Compare raw instructions as well as normalized disassembly. The existing normalization may hide immediate-constant changes.
+4. Review the historical CVE behavior as a checklist, but do not assume the same bug exists.
+5. Use locally generated, non-production test material and an isolated test environment for any later validation. Do not install test certificates into the system trust store, alter trust settings, or use production signing identities.
+6. Keep parser acceptance, cryptographic signature validity, certificate-chain trust, policy classification, and caller behavior as separate observations.
+7. Record negative results too. If each signer is independently verified and all returned hashes and policy flags are demonstrably bound to that verified signer, close this candidate for the tested builds.
+
+## Current assessment
+
+| Question | Status |
+|---|---|
+| Is multi-signer CMS relevant to the historical CVE? | Yes, according to public technical analyses |
+| Is the historical issue described by Apple as a signature-validation bypass? | Yes |
+| Is the historical issue fixed in iOS 16.7 / 17.0.1? | Apple lists iOS 16.7; the associated iOS 17 security update is 17.0.1 |
+| Has a similar defect been identified in iOS 27.0–27.3? | **No** |
+| Has a 27.x trust bypass been demonstrated? | **No** |
+| Is Candidate 2 worth a focused static audit? | Yes |
+
+**Conclusion:** Candidate 2 is a plausible high-impact audit direction because the historical failure mode is well established. At present it is only a hypothesis. Do not describe it as an iOS 27 CoreTrust bypass, regression, or exploitable vulnerability until the signer-to-output mismatch is actually found and reproduced.
+
+## References
+
+- [CVE-2023-41991 — CVE Program record](https://www.cve.org/CVERecord?id=CVE-2023-41991) — Apple's description and affected/fixed version information.
+- [Apple security content for iOS 16.7](https://support.apple.com/en-us/HT213927) — Apple's security update entry.
+- [Apple security content for iOS 17.0.1](https://support.apple.com/en-us/HT213926) — Apple's security update entry.
+- [The Apple Wiki: CVE-2023-41991](https://theapplewiki.com/wiki/CVE-2023-41991) — secondary technical summary of the multiple-signer behavior.
+- [AlfieCG24, The State of iOS Jailbreaking in 2025](https://github.com/alfiecg24/Presentations) — public presentation material discussing the historical CoreTrust multi-signer bug.
+
+
+## Initial binary audit checkpoint (iOS 27.0 / 24A437)
+
+The archived extraction artifact was retrieved and unpacked. It contains the raw `__TEXT_EXEC.__text` bytes and `LC_FUNCTION_STARTS` offsets for the iPhone14,5 27.0 image, so the next pass can be performed against the actual extracted binary rather than relying only on the earlier written summary.
+
+### First CMS-path function
+
+- Candidate top-level evaluation function begins at `__text + 0x3b5c` (function range `0x3b5c..0x3ea4`, 840 bytes).
+- It accepts eight register arguments and allocates a 0x550-byte local frame.
+- It calls the helper at `__text + 0x5a08` while preparing/parsing a DER structure, then later calls the helper at `__text + 0x5fdc`.
+- It also calls `__text + 0x47a8` on a path that consumes parsed certificate / signature-related state.
+- These call relationships make `0x3b5c` a useful starting point for the CMS evaluation data-flow audit, but they do not yet identify which argument or helper corresponds to a particular CMS signer.
+
+### Helpers requiring semantic identification
+
+- `__text + 0x5a08` is inside the function beginning at `0x59a4` (`0x59a4..0x5d3c`). The function initializes a certificate-like node with 0x130-byte records and linked-list fields, then iterates over records and links them into a list. This is consistent with certificate collection / chain preparation, but the exact structure and signer association still need confirmation.
+- `__text + 0x5fdc` is inside the function beginning at `0x5ec4` (`0x5ec4..0x60b0`). The caller passes a value derived from a bitmask and buffers holding parsed attributes. This helper processes a type value of 0x1d in one branch and writes a result into a structure at offset 0xb0. Its attribute semantics and relationship to CodeDirectory hash agility remain unconfirmed.
+- `__text + 0x47a8` is inside the function beginning at `0x4668` (`0x4668..0x47b0`). It accepts five non-null inputs, initializes a large temporary structure, parses a DER object, and invokes several subordinate helpers. Its precise role has not yet been established.
+
+### What this establishes — and what it does not
+
+This narrows the first audit targets to a concrete function and three helper regions in the 27.0 binary. No multi-signer loop, signer-to-certificate mismatch, unverified-signer acceptance, or CodeDirectory-hash mix-up has been demonstrated. The next static pass must identify the CMS ASN.1 fields and follow the same signer identity through verification, chain selection, and all output fields. Only then should controlled multi-signer fixtures be built.
+
+The extraction artifact used for this checkpoint was created by workflow run 50597459937 on branch `main` (commit `aff37c369f9b4ea9d5d040b262b97b4b70dcbd1e`). It is an older archived artifact, so this checkpoint is specifically tied to its iOS 27.0 / 24A437 binary; the current branch should regenerate a fresh artifact before relying on comparisons for later builds.
+
+
+## Second static pass (raw ARM64 disassembly, archived iOS 27.0 and 27.2)
+
+The archived ZIP was unpacked and both `textexec___text.bin` sections were wrapped as temporary ARM64 Mach-O objects for disassembly with LLVM. This pass corrects an address-labeling ambiguity in the initial checkpoint: **`text+0x5fdc` is a call site, not the start of an attribute helper.** The instruction at that address branches to `text+0x59a4`.
+
+### Confirmed call relationships
+
+- `text+0x3b5c` is a top-level evaluation routine. It receives eight register arguments, allocates a 0x550-byte local frame, initializes a 0x4c0-byte work area, and calls the DER parser at `text+0x9564` with mode/type argument `4`.
+- After parsing, `0x3b5c` performs certificate/list preparation through `0x9798`, invokes the chain builder at `0x97d8`, and later calls `0x9b38` with policy/type argument `0x0c`. A successful path then calls `0x8304` with three objects derived from the prepared chain and caller arguments.
+- `text+0x59a4` is a shared record/list-construction routine called from multiple higher-level parsing paths. Its six incoming arguments are saved as x0..x5; it reads a count from the object at x4+0x20 and iterates entries in a 0x10-byte-stride array beginning at x4+0x28. It allocates/initializes 0x130-byte records, copies bounded spans into those records via `0x80f0`, and links records into a doubly linked list. This is consistent with building a structured collection, but this pass does **not** prove that each record is a CMS signer or establish its signer identity.
+- The caller at `text+0x58cc` passes five stack-backed structures and an additional context pointer to `0x59a4`; it consumes the returned status and copies selected parsed fields into a caller-owned structure.
+- The function beginning at `text+0x5d60` is a separate parser path. It prepares similarly sized work buffers and calls `0x59a4` at `0x5e74`; on success it copies selected parsed values into fields of its x19 object.
+- The function beginning at `text+0x5ec4` also prepares temporary parse buffers and calls `0x59a4` at `0x5fdc`. After that call succeeds, it constructs a small policy-input structure and calls `0x9b38` with type `0x1d` at `0x6068`. If that evaluation fails, it clears the qword at `x19+0xb0`, retries the same type with null optional arguments, and returns through the error path. Thus type `0x1d` belongs to the subsequent policy/evaluation call, not to the record-list helper itself.
+
+### What the second pass establishes
+
+1. There are at least two distinct higher-level parsing paths that reuse the same record/list constructor (`0x59a4`), plus the top-level evaluation path at `0x3b5c`.
+2. The `0x5ec4` path has an explicit parse-then-policy sequence: `0x59a4` first, then `0x9b38(type=0x1d)`. The output field at `x19+0xb0` is cleared when the first policy evaluation fails.
+3. The top-level `0x3b5c` path independently performs DER parsing, chain construction, and a policy/evaluation call. This gives a concrete place to continue tracing the objects that reach chain validation and caller-visible outputs.
+4. The same relevant function entry offsets and call-site relationships are present in the archived 27.2 binary. The known 27.0-to-27.2 changes documented in `FINDINGS.md` are in the path-length parser and chain-builder functions, not in these CMS parsing routines.
+
+### Remaining gaps
+
+- The exact ASN.1/CMS type represented by each x4+0x20 / x4+0x28 entry array has not been proven from this disassembly alone.
+- No field has yet been tied conclusively to `SignerInfo`, signer-certificate matching, signature-verification status, or returned CodeDirectory hashes.
+- The two paths' input objects and outputs have not yet been shown to share or diverge in signer identity.
+- No unverified signer acceptance or cross-signer value flow has been found.
+
+**Assessment after this pass:** the audit is narrower and the call-site semantics are clearer, but Candidate 2 remains unconfirmed. The most useful next static step is to identify the producer of the entry array consumed by `0x59a4` and trace the x19 output fields from `0x5d60` / `0x5ec4` into their callers, then connect those fields to the signer verification and CodeDirectory return path. Do not treat parser success or a policy helper invocation as proof of a trust bypass.
+
+**Artifact provenance:** archived artifact ID `17354526290`, iPhone14,5 builds 27.0 (24A437) and 27.2 (24B119), extracted section files `textexec___text.bin`. This is a static audit only; no device execution or signature acceptance test was performed.
+
+
+## Third static pass: caller-side record-array trace (iOS 27.0)
+
+This pass used the archived raw `__TEXT_EXEC.__text` section and ARM64 disassembly. Function boundaries were checked against `LC_FUNCTION_STARTS`. The relevant call path is now more concrete, although its CMS semantic labels remain unproven.
+
+### Producer-side structure and bounds
+
+The function at `text+0x56b4` receives an output object in x0 and an input object in x1. It initializes a 0xc8-byte output record, copies scalar fields from the input, then reads:
+
+- input pointer at `x1+0x20`;
+- entry count at `x1+0x28`;
+- entry records at 16-byte strides.
+
+It rejects counts greater than four. For each entry it copies one 16-byte record into the output object's inline array beginning at `x0+0x28`, incrementing the output count at `x0+0x20`. Entries with either of the two loaded fields zero are skipped. The loop therefore creates a bounded, compacted list of at most four entries before the later conversion step.
+
+The function then prepares temporary parse/result structures and calls `text+0x59a4` at `text+0x58cc`, passing the newly built object as x4. This confirms the x4 object consumed by `0x59a4` is not an arbitrary unbounded external list: in this caller it is a locally initialized structure whose entry count has already been capped at four.
+
+### Record conversion and outputs
+
+Inside `text+0x59a4`:
+
+- it reads the entry count from `x4+0x20`;
+- reads the compacted entry array from `x4+0x28`;
+- for each entry, calculates a source span from the two 64-bit fields;
+- allocates/initializes a 0x130-byte destination record;
+- copies the bounded source span through helper `text+0x80f0`;
+- links the destination record into a list;
+- calls helper `text+0x12bc` after the entries have been converted.
+
+This establishes a bounded entry-list-to-record-list transformation for this caller. It does not establish that the entries are CMS SignerInfo records, certificate references, or CodeDirectory hashes. The 16-byte entry shape and the 0x130-byte destination record are not sufficient to assign those semantics.
+
+### Additional callers and their output fields
+
+- Caller `text+0x5d60` prepares a similar work area and invokes `0x59a4` at `0x5e74`. On success it copies fields from its temporary result into offsets `x19+0x88`, `x19+0x90`, and `x19+0xa4`.
+- Caller `text+0x5ec4` invokes `0x59a4` at `0x5fdc`. On success it derives a 3-bit value from `[x19+0x18]` and calls `0x9b38` with type `0x1d`. The helper's output is written to `x19+0xb0`; if the first call fails, that field is cleared and the helper is retried with null optional arguments.
+- Caller `text+0x63fc` invokes `0x59a4` at `0x6598`, then checks a parsed type field equals 3 and validates a pair of length/offset values before returning two output pointers. This is consistent with another typed-object extraction path, but not enough to identify the object as signer data.
+
+### Relation to the top-level evaluator
+
+The top-level routine at `text+0x3b5c` has a separate direct path: it calls DER parser `0x9564` with mode 4, performs certificate/chain preparation through `0x9798`, calls the chain builder at `0x97d8`, then calls `0x9b38` with type `0x0c`. On success it calls `0x8304` with the selected record and caller-supplied objects. This is the clearest current path connecting parsed input to chain evaluation, but the current disassembly does not prove that the record list built by `0x59a4` is the signer list consumed by this top-level path.
+
+### Cross-version check
+
+The archived 27.0 and 27.2 text sections have the same relevant function starts and call-site layout for `0x56b4`, `0x59a4`, `0x5d60`, `0x5ec4`, and `0x63fc`. The repository's prior diff identifies only the path-length parser and chain-builder as changed functions in this comparison. No signer-binding-specific change has been identified in these paths.
+
+### Assessment
+
+The producer trace rules out one simplistic concern: the entry list passed by the `0x56b4` caller is explicitly capped at four and copied into a bounded local structure before conversion. That is not proof of safe signer binding; it only describes this one list-construction path. No evidence currently shows that one signer's certificate is used with another signer's signature result, CodeDirectory hash, or policy flags. Candidate 2 remains an audit hypothesis, not a demonstrated vulnerability.
+
+**Next static target:** inspect the caller of `0x56b4` and the parser at `0x2768` to identify the 16-byte entry fields and their source ASN.1 tags. In parallel, trace `0x8304` and its caller-visible outputs to determine whether they carry signer-verification results or CodeDirectory material. Do not infer signer identity from structure size or function naming.
+
+**Method note:** this pass is static disassembly of the archived 27.0 binary. No runtime invocation, signature acceptance, or trust-store modification was performed.
+
+
+## Fourth static pass: parser wrapper and downstream extraction helper
+
+### Parser wrapper at `text+0x2768`
+
+The wrapper at `0x2768` forwards its primary input and mode argument into `0x2520`, supplying two stack-backed output slots. The caller at `0x55a4` prepares a small descriptor with a one-byte mode/flag field and fixed constant-backed parameters, then calls `0x2768`. The wrapper itself does not enumerate CMS signers or compare signer identities; it is a lower-level parsing/decoding layer.
+
+This identifies the immediate producer path for the object later copied by `0x56b4`, but the exact ASN.1 schema and meaning of its 16-byte entries still require tracing `0x2520` and its tag-dispatch helpers. No CMS `SignerInfo` OID or signer identifier has been conclusively tied to this path.
+
+### Downstream helper at `text+0x8304`
+
+The helper at `0x8304` accepts a record pointer and two output pointers. It checks a field at record offset `+0x60`, constructs a bounded descriptor over the record's `+0x58..+0x68` region, and delegates to `0x8100`. On success it copies the two values returned by `0x8100` to the caller's output locations.
+
+This is consistent with extracting a bounded byte span / parsed item from a record. The helper does not itself perform certificate-chain validation or cryptographic signature verification. The top-level evaluator's call to `0x8304` therefore appears to retrieve a parsed field from the selected record before returning it to its caller; the field's security meaning remains unresolved.
+
+### Updated data-flow boundary
+
+The static trace now establishes:
+- a parser wrapper (`0x2768` → `0x2520`) feeding a caller that constructs a bounded entry list (`0x56b4`);
+- a conversion routine (`0x59a4`) that turns those entries into linked 0x130-byte records;
+- separate callers that copy selected record fields or pass parsed state into policy evaluation;
+- a top-level evaluator (`0x3b5c`) that independently performs chain construction and policy evaluation, then extracts a parsed field through `0x8304`.
+
+It still does **not** establish that these objects represent CMS signers, that multiple signers are evaluated independently, or that a CodeDirectory hash can be sourced from a different signer than the certificate used for trust. Candidate 2 remains unconfirmed.
+
+
+## Fifth static pass: DER parser and typed-record dispatch (iOS 27.0, cross-check 27.2)
+
+### Parser orchestration at text+0x2520
+
+The function beginning at text+0x2520 is a substantial parsing routine, not a CMS signer loop. It saves its eight incoming arguments, initializes a large temporary parse/work area, and calls text+0x0b54 with the original input pointer/length and a descriptor describing the work area. The parser return code gates all subsequent processing.
+
+After that parse succeeds, the routine checks optional caller-provided state, stores additional context and a mode value in its work structure, and calls text+0x12bc. It then returns either the parser/typed-decoder status or a value extracted from the resulting work area. The wrapper at 0x2768 supplies stack output slots and forwards into this routine.
+
+### Helpers at text+0x0b54 and text+0x12bc
+
+The helper at 0x0b54 performs bounded input parsing. Its code validates pointer-plus-length arithmetic, advances through encoded input using tag/length parsing helpers, checks resulting spans against the input boundary, and returns structured parse status. This supports identifying the 0x2520 path as an ASN.1/DER-style decoding path; it does not by itself identify a CMS schema or signer object.
+
+The helper at 0x12bc consumes a parsed range held in the object at x0+0x28. It walks the range, repeatedly decodes tagged elements, validates nested spans and lengths, and populates fixed-size records in a caller-provided collection. Its records are 0xb0 bytes in this path. The implementation includes explicit tag/type branches and bounds checks, but the constants and downstream structure fields have not yet been mapped to CMS field names. It is therefore more accurate to call this a typed DER-record decoder than a CMS SignerInfo parser.
+
+The producer at 0x56b4 still supplies a compacted array of at most four 16-byte entries to 0x59a4. The two qwords in each entry are used as source-span inputs during conversion, but this pass does not prove whether they encode offsets and lengths, pointers and lengths, or another pair of parser values. Do not label these entries as signer identifiers or SignerInfo records without mapping their producer tags.
+
+### Output semantics at text+0x8304 / text+0x8100
+
+The helper at 0x8304 checks a record field at +0x60, passes a bounded descriptor covering the record's +0x58..+0x68 storage to 0x8100, and copies the two returned qwords to its output pointers. The 0x8100 helper validates a sequence of encoded spans and returns a pair of values representing a bounded extracted region/result. In the top-level caller, 0x8304 is reached after chain construction and policy evaluation.
+
+This is evidence of a parsed-field extraction step after evaluation, not evidence that the returned pair is a CodeDirectory hash or a signature-verification result. The semantic identity of the record field remains unknown.
+
+### 27.0 versus 27.2 cross-check
+
+The relevant function starts and broad control-flow shape are present at the same offsets in both archived text sections. The raw bytes are not identical: for example, the 0x2520 region contains a small number of changed instruction words and calls a helper at 0xb0e4 in 27.2 where 27.0 calls 0xb0d4; the 27.2 0x8308 entry also has different raw instruction encodings from the 27.0 0x8304 region. Some differences are consistent with relocated helper/indirect-call machinery, so raw byte inequality alone is not evidence of a semantic change. A dedicated instruction-level diff of the complete decoder and its callees is still required before asserting equivalence.
+
+### Updated conclusion
+
+This pass confirms that the path is a layered tagged-data parser followed by typed record construction and bounded field extraction. It does not yet map the four-entry compacted list to CMS SignerInfo, identify the ASN.1 tags as signer fields, or connect the extracted pair to CodeDirectory material. No cross-signer mismatch, acceptance of an unverified signer, or trust bypass has been demonstrated.
+
+**Next target:** trace the producer at text+0x55a4 backwards through its tag/field extraction, map the constants passed into 0x12bc, and identify the exact fields copied into the records. Then follow those records into the top-level evaluator and caller outputs. Keep the CMS signer hypothesis separate from facts established by generic DER parsing.
+
+**Method:** static ARM64 disassembly of the archived iPhone14,5 27.0 (24A437) and 27.2 (24B119) CoreTrust text sections only. No runtime testing, signature acceptance testing, or trust-store changes were performed.
+
+
+## Sixth static pass: producer correction and ASN.1 tag constants
+
+### Address correction: 0x55a4 is not the four-entry-list producer
+
+The call-site review shows that the earlier “trace producer at 0x55a4” wording was imprecise. text+0x55a4 is a separate wrapper that initializes a parser descriptor on its stack and calls 0x2768 → 0x2520. It forwards its original x0/x1 input and passes x2/x3 onward as parser parameters; x4 is retained as descriptor context. Its descriptor includes constant-backed 16-byte and pointer fields plus mode/flag bytes. This is a parser-wrapper path, not the routine that copies the four-entry list.
+
+The four-entry-list producer is text+0x5640 (called from at least the call sites around 0x5688 and 0x61e4). It stores the incoming x1/x2 pair, x3 scalar, and x4 byte into a compact stack descriptor, initializes two zero output fields, then calls text+0x56b4. That callee copies the descriptor’s entry array into the bounded inline list described in the third pass. This corrects the earlier address attribution without changing the established count cap.
+
+### What the 0x5640 descriptor tells us
+
+At 0x5640, the stack descriptor has:
+- the original x1 and x2 values at offsets +0x08 and +0x10;
+- x3 at +0x18;
+- x4 as a byte at +0x1c;
+- a constant-backed qword at +0x20;
+- two zeroed qwords at +0x28 and +0x30.
+
+The called routine 0x56b4 interprets the descriptor’s +0x20 as an entry-array pointer and +0x28 as its count. The producer itself does not populate a CMS signer identifier or a signer-verification result in those slots; it forwards a descriptor supplied by its caller and lets 0x56b4 compact the entries. The exact source of that descriptor’s entry pointer/count therefore lies one level further upstream, at the callers of 0x5640.
+
+### ASN.1 tag-dispatch evidence in 0x12bc
+
+The typed decoder at 0x12bc walks a bounded input range and calls lower-level tag/length helpers. The disassembly contains explicit expected-tag constants, including:
+- 0x2000000000000010 for a constructed tag with low tag number 0x10 in the parser’s internal tag representation;
+- 0x8000000000000000 and 0xa000000000000000 as additional tag-class/encoding masks used while searching or validating nested fields;
+- a later dispatch on a parsed small integer value, with explicit cases for values 1 and 3.
+
+These constants demonstrate typed tag dispatch and nested-field parsing, but they are not enough to name the schema. In particular, the internal tag representation is produced by helper routines and cannot safely be equated to raw DER tag octets without fully recovering that representation. The values 1 and 3 are parsed field/type values in this decoder, not proven CMS signer counts or SignerInfo identifiers.
+
+### Implication for Candidate 2
+
+We now have a more accurate producer chain:
+1. 0x5640 receives a caller-supplied descriptor and calls 0x56b4.
+2. 0x56b4 validates and compacts up to four 16-byte entries.
+3. 0x59a4 converts the compacted entries into linked records.
+4. 0x12bc performs typed parsing over a bounded encoded range and materializes fixed-size records.
+
+The missing semantic link is still the upstream caller that supplies the descriptor to 0x5640, plus the schema definition represented by the tag constants. The next useful step is to inspect both callers of 0x5640 and the constant data they pass, then correlate the resulting fields with the top-level evaluator’s chain and output structures. Until that is done, the entries must not be called CMS signers.
+
+**Assessment:** no signer-to-certificate mismatch, unverified signer acceptance, CodeDirectory cross-binding, or trust bypass has been found. The four-entry bound is a property of this particular collection path only.
+
+**Method:** static ARM64 disassembly of the archived iPhone14,5 iOS 27.0 (24A437) CoreTrust text section. This pass did not execute CoreTrust or alter device trust state.
+
+
+## Seventh static pass: correcting the bounded-list call-site interpretation
+
+A closer register/stack-offset review found an important correction to the sixth-pass description. The call sites around 0x5688 and 0x61e4 call 0x56b4 directly; they are not calls to 0x5640. Also, both visible callers initialize the descriptor's entry-array pointer and count to zero before the call:
+
+- In the 0x5640 wrapper, x1 is set to sp+0x08 before calling 0x56b4. The qword at x1+0x20 (sp+0x28) and the qword at x1+0x28 (sp+0x30) were both zeroed.
+- In the second caller around 0x6154, x1 is set to sp before calling 0x56b4. The qwords at x1+0x20 and x1+0x28 were both zeroed.
+
+Therefore, in these two observed call paths, 0x56b4 receives an empty entry array and does not exercise its four-entry copy loop. The four-entry cap remains a real bounds check in the callee, but the current call-site evidence does not show non-empty entries reaching it. The actual producer of a non-empty entry array, if any, remains unidentified. This also means the previous statement that these callers supply a populated entry pointer/count was incorrect and is superseded by this correction.
+
+The disassembly search found direct BL call sites to 0x56b4 at 0x5688 and 0x61e4, and no direct BL call to 0x5640 in this text section. That does not rule out indirect or external entry into 0x5640, but such a path has not been established.
+
+**Updated assessment:** the four-entry cap is a defensive property of 0x56b4, not evidence that this audit path processes multiple signers. The two observed call sites pass an empty list. No CMS signer interpretation, signer mismatch, or trust bypass is supported by this list path so far.
+
+
+## Eighth static pass: top-level evaluator and chain/policy data flow
+
+### Entry contract and parse boundary at text+0x3b5c
+
+The evaluator at 0x3b5c receives eight arguments (x0-x7). It saves x0/x1 as the encoded input base and length, x2-x7 as policy/context/output parameters, and allocates a 0x550-byte frame. Before parsing, it checks the input range for unsigned addition overflow and wraparound. It then calls the DER parser at 0x9564 with mode 4, passing the input span and a zero-initialized parsed-state area at sp+0x88.
+
+A parser error returns immediately. On success, the evaluator checks parser-produced state and enters certificate/record preparation. This confirms the evaluator is driven by a bounded encoded input span; it does not itself identify that span as a CMS SignerInfo.
+
+### Record preparation at text+0x9798
+
+The helper at 0x9798 initializes a list head and walks an existing linked record chain through each record's +0x110 link. For each record it clears the two link/state qwords at +0x120. The top-level caller then chooses either a parsed-record path or a chain-building path based on parser flags and optional context.
+
+This is structural list preparation. It does not perform signature verification.
+
+### Chain construction at text+0x97d8
+
+The chain builder receives a starting record, a list-head/context pointer, and a mode flag. It initializes per-record link fields, then uses helper 0x66ac to compare record fields while searching existing records and candidate records. Candidate records are obtained through helper 0x972c or selected from the supplied list. When a match is found, the builder links the record into the chain using fields at +0x120 and updates the list tail. If no suitable record is found, it follows a fallback path through 0x99c4 / 0x9a80, which searches built-in candidate tables and may construct/select a fallback record.
+
+The builder has explicit pointer-range checks around the fixed 0x130-byte record size. The chain is therefore a linked collection of typed 0x130-byte records, with matching driven by selected subfields (not raw whole-record equality). This supports describing it as certificate/record chain construction, but the exact identity of every compared field still requires decoding the record schema.
+
+### Policy evaluation at text+0x9b38
+
+After chain construction, the top-level evaluator builds a compact policy descriptor on its stack and calls 0x9b38 with policy identifier 0x0c. The second argument is selected as 4 or 7 depending on a flag bit. The third argument points to the chain/list context, the fourth to the policy descriptor, and the fifth is null in this call site.
+
+The evaluator at 0x9b38 walks the linked records through the +0x120 next-link. It checks record bounds and state bytes at +0x108..+0x10a, validates selected record fields through 0x66ac, and uses per-record flag material at +0xf0. It accumulates/combines these flags and invokes 0x85f4 for a per-record policy operation. Additional helpers 0xa104 and 0xa21c handle policy/record state transitions. The routine contains distinct error exits for malformed relationships, policy failures, and invalid record state.
+
+This is the strongest evidence so far that the top-level path separates (1) parsing, (2) record-chain construction, and (3) policy evaluation. It does not show, from this call path alone, which record supplied a CMS signer identity or which exact record field is the verified signature result. The policy routine's internal flag semantics and helper 0x85f4 remain the next semantic targets.
+
+### Returned fields and post-policy extraction
+
+On successful policy evaluation, the top-level caller invokes 0x8304 on the selected record only when both caller output pointers and a selected record are non-null. That helper extracts the bounded span described in the fifth pass and writes its two qwords to the caller's output pointers. Independently, the evaluator copies the selected record's qwords at +0xf8 and +0xf0 to optional caller outputs.
+
+Consequently, the public-facing result from this path includes at least:
+- an optional extracted bounded span from the selected record's +0x58..+0x68 field area; and
+- two record-state/output qwords at +0xf0 and +0xf8.
+
+The disassembly does not establish that these outputs are CodeDirectory hashes. The +0xf0 value is also read as policy/flag material by 0x9b38, so it should currently be treated as a record-state/flags qword, not a cryptographic digest.
+
+### 27.2 cross-check and limits
+
+In the 27.2 section, the top-level evaluator remains at 0x3b5c. The chain-builder entry has a small entry-layout shift: 0x97d8 is now a trap/padding location and the implementation begins at 0x97e0; the policy wrapper at 0x9b38 branches into the implementation beginning at 0x9b48. The 0x8304 location similarly contains a trap/padding word before the helper body begins at 0x830c. These shifts mean address-only comparisons must account for entry veneers/padding; comparing fixed byte windows without function-boundary normalization is unsafe.
+
+This pass has not yet completed a full normalized instruction-level diff of 27.0 and 27.2 for the chain builder and policy evaluator. No claim of semantic equivalence is made.
+
+### Updated assessment
+
+The top-level route is now mapped as:
+
+1. Validate the input pointer/length range.
+2. Parse the encoded input with DER parser mode 4.
+3. Prepare typed records and a linked-list head.
+4. Build a chain by matching selected fields across 0x130-byte records.
+5. Evaluate policy 0x0c over the resulting chain.
+6. Return selected record-state qwords and, optionally, a bounded extracted field.
+
+This is a concrete parser → record-chain → policy-evaluation pipeline. It is not yet a demonstrated CMS multi-signer binding flaw. The next high-value targets are 0x85f4, 0xa104, 0xa21c, and the record-field producer at 0x972c. Their semantics are needed to determine what the chain nodes represent, what the +0xf0 flags mean, and whether any signer/certificate identity can become detached from the policy result.
+
+**Result:** no unverified-signer acceptance, cross-signer mismatch, CodeDirectory binding error, or trust bypass has been demonstrated. All findings remain static disassembly observations from the archived iPhone14,5 iOS 27.0 (24A437) and 27.2 (24B119) sections; no runtime verification or trust-store modification was performed.
+
+
+## Ninth static pass: per-record policy helpers and chain lookup
+
+### Helper at text+0x972c: record lookup, not signature verification
+
+The helper at 0x972c walks a caller-supplied linked list through the record +0x110 link. For each candidate it first checks a nonzero field at +0xc0, validates the fixed record extent, then compares the candidate's +0xb8..+0xc8 field region with the caller-supplied comparison span using 0x66ac. It returns the matching record pointer or null.
+
+This is a record lookup keyed by a bounded field comparison. It does not verify a signature and does not itself build a certificate chain. The chain builder at 0x97e0 calls it when a candidate record contains the relevant +0xb0 state/pointer field, then compares the returned candidate's +0x68..+0x78 region with the current record's corresponding region before linking it.
+
+### Helper at text+0x85f4: delegated per-record policy operation
+
+The 0x85f4 entry is a small wrapper/veneer; the implementation begins at 0x85fc. It receives the current record-derived values and a policy/context descriptor, initializes a bounded 0x40-byte scratch area, and calls 0x86bc to parse/recognize one of several tagged values in the supplied encoded span. Depending on the recognized form, it selects a constant-backed descriptor and a maximum output length (observed limits include 0x14, 0x20, 0x30, and 0x40 bytes), then calls a lower helper to produce/compare the resulting value. It then calls 0x83b8 with the caller's record/policy inputs.
+
+The wrapper returns success/failure status to the policy walker. This is a structured per-record policy sub-operation over tagged data, not a direct cryptographic signature-verification primitive. The exact semantic names of the recognized tags and constants are not recovered in this pass.
+
+### Helper at text+0xa104: set record-state bits from field matches
+
+The routine at 0xa104 operates on a single record. It parses the bounded record field at +0x68..+0x78 through 0x8a60, then compares the parsed result against several constant-backed values using 0x66ac / 0x66fc. Each successful comparison ORs a distinct bit or bit-group into the record qword at +0xf0. The observed values include 0xf00, 0x800000000008, 0x400000000, 0x800000000, and 0x1000000000.
+
+This establishes that +0xf0 is a bitfield of accumulated record classifications/policy state. It is not a single hash or signer-verification boolean. The exact meaning of each bit remains unresolved because the referenced constant data has not yet been mapped to its ASN.1/OID strings or policy labels.
+
+### Helper at text+0xa21c: additional record classification from context
+
+The routine at 0xa21c receives a context object and a record. It conditionally checks the context's +0x10/+0x11 state bytes, compares the record's +0x58..+0x68 bounded field against a table of constant-backed values, and ORs corresponding constant-backed masks into the record's +0xf0 bitfield. It also checks context flags at +0x08 and compares the record field against additional constant-backed values, setting further bits such as 0x1c00000000, 0x01000000, and 0x06400000 on matching paths.
+
+The function also calls 0xa438 in one conditional path. That helper parses the record's +0x58..+0x68 field with 0x8100, then compares both returned values against context fields at +0x20 and +0x18. If both comparisons succeed, it ORs a context-supplied mask from context +0x08 into the record +0xf0 bitfield.
+
+Taken together, 0xa104 and 0xa21c classify record fields and accumulate policy/context flags in +0xf0. They do not directly return a verified signer identity or signature result.
+
+### Consequence for the top-level policy walker
+
+The policy walker reads +0xf0, uses it in mask tests against the policy descriptor, and conditionally calls 0xa104 and 0xa21c before aggregating the resulting bits. It then passes the current record, neighboring/chain record, and bounded record subfields to 0x85f4 for a per-record policy operation.
+
+This strengthens the current interpretation: the linked records are typed policy records with multiple parsed fields and a mutable classification bitfield. It does not establish that they are CMS SignerInfo records. The chain builder matches record subfields and the policy walker evaluates accumulated classifications and context constraints.
+
+### Updated assessment and next target
+
+The strongest supported model is now:
+- +0x110: traversal link for the original record list;
+- +0x120/+0x128: links used by the constructed evaluation chain;
+- +0x58..+0x68 and +0x68..+0x78: bounded parsed fields used for classification/comparison;
+- +0xb8..+0xc8 and +0xc0: fields used by the record lookup helper;
+- +0xf0: accumulated classification/policy bitfield;
+- +0x108..+0x10a: record state bytes consulted by policy evaluation.
+
+The exact record schema and mapping from these fields to CMS objects remain unresolved. The next step is to map the constant-backed values used by 0xa104/0xa21c and the tagged alternatives recognized by 0x86bc to their underlying OIDs/DER tags, then trace the original record constructors that populate these offsets.
+
+**Result:** this pass finds record classification and policy-state aggregation, not a cross-signer binding failure. No unverified signer acceptance, CodeDirectory mismatch, or trust bypass has been demonstrated. Static disassembly only; no runtime trust evaluation or trust-store modification.
+
+
+## Tenth static pass: OID-table recovery and mapping limits
+
+### OID byte table recovered from the 27.0 __TEXT.__const section
+
+The 27.0 archive's __TEXT.__const bytes contain a contiguous DER OBJECT IDENTIFIER table beginning at section offset 0x7e80 (the table is preceded by alignment/fill bytes). Decoding the visible DER OID encodings yields, among others:
+
+- 1.2.840.113635.100.6.1.15
+- 1.2.840.113635.100.8.2
+- 1.2.840.113635.100.8.4
+- 1.2.840.113635.100.8.5
+- 1.3.14.3.2.26 (SHA-1)
+- 2.16.840.1.101.3.4.2.1 through .4 (SHA-256, SHA-384, SHA-512 and SHA-224 digest OID family)
+- 1.2.840.113549.1.1.5, .11, and .12 (RSA-with-SHA1, RSA-with-SHA256, and RSA-with-SHA384)
+
+The table also contains other algorithm identifiers. These are genuine DER OID byte encodings recovered from the section, not guessed names based on internal tag numbers.
+
+### What can and cannot be tied to 0xa104 / 0xa21c
+
+The 0xa104 routine compares the parsed record field against five constant-backed descriptors at offsets corresponding to 0x220, 0x230, 0x240, 0x250, and 0x260 from its data-constant page, then sets distinct masks in record +0xf0. The 0xa21c routine uses additional constant-backed descriptors and a table at a separate data-constant page. The recovered OID table is a plausible source for some certificate/algorithm identifiers used elsewhere in the parser, but the current section extraction does not provide a verified pointer-by-pointer relocation map connecting those comparison descriptors to particular OID byte strings.
+
+Therefore this pass does **not** claim that any of the five 0xa104 comparisons correspond to the listed OIDs. The internal tag values and policy masks remain unnamed until the descriptor pointer targets and their backing bytes are mapped conclusively.
+
+### Public format context
+
+Apple documents that code-signing certificates use X.509, that certificate extensions carry optional facts, and that chain building follows issuer relationships until a trust anchor is reached. Apple also documents a dedicated Apple Code Signing certificate policy. This is useful context for interpreting why CoreTrust may compare certificate extension OIDs and policy-specific fields, but it does not identify the private meanings of these CoreTrust constants or establish a vulnerability. See Apple's TN3161 and the Security framework's standard certificate policy documentation.
+
+### Updated assessment
+
+This pass recovers a real OID/algorithm identifier table from the archived binary, but does not yet bind it to the record-classification masks. The record +0xf0 value remains a multi-bit classification/policy state. No individual bit has been assigned a semantic name, and no record has been proven to represent a CMS signer.
+
+**Next target:** recover the missing __DATA_CONST bytes immediately preceding the extracted __DATA_CONST.__const range (or a relocation/symbol map for that region), resolve the five descriptor pointers used by 0xa104 and the table pointers used by 0xa21c, then compare the decoded values against the OID byte table. In parallel, trace the constructors that write the record fields at +0x58, +0x68, +0xb8, +0xc0, and +0xf0.
+
+**Result:** no signer/certificate binding error, unverified-signer acceptance, CodeDirectory mismatch, or trust bypass has been demonstrated. Static binary inspection only; no runtime testing or trust-store modification.
+
+
+## Eleventh static pass: resolving classification descriptors and correcting OID attribution
+
+### Pointer arithmetic and descriptor layout
+
+The archived 27.0 metadata places __DATA_CONST.__const at 0xfffffff007f53588 and __TEXT.__const at 0xfffffff0077635f0. The five descriptor addresses used by the routine at section offset 0xa104 resolve to __DATA_CONST.__const offsets 0x3698, 0x36a8, 0x36b8, 0x36c8, and 0x36d8. Each descriptor is a pair:
+- a tagged/encoded pointer-like qword into __TEXT.__const; and
+- a byte length qword.
+
+The pointer encoding carries a 0x0020... high tag. Removing that tag and resolving the low address against the __TEXT.__const mapping yields the following byte spans:
+
+| Descriptor offset | __TEXT.__const offset | Length | Bytes |
+|---|---:|---:|---|
+| 0x3698 | 0x3f0b | 7 | 02 de 87 1f b8 1e 5d |
+| 0x36a8 | 0x3f12 | 7 | 6b c4 48 d9 74 68 61 |
+| 0x36b8 | 0x3e9c | 9 | 3e cf 30 9f 73 fb 1e 23 47 |
+| 0x36c8 | 0x3f19 | 11 | 8b 5f ad 6f 18 c3 0c af 31 f5 69 |
+| 0x36d8 | 0x3e9c | 9 | 3e cf 30 9f 73 fb 1e 23 47 |
+
+These are opaque binary byte strings, not DER OBJECT IDENTIFIER encodings: they do not begin with the DER OBJECT IDENTIFIER tag 0x06, and their lengths/contents are used as byte-span comparison inputs. The two descriptors at 0x36b8 and 0x36d8 intentionally point to the same nine-byte value.
+
+The routine compares the record's parsed +0x68..+0x78 span against these descriptors using 0x75fc or 0x764c. The resulting match selects one of the fixed bit masks ORed into record +0xf0. Thus the mapping from each comparison to its bit is now concrete:
+- descriptor 0x3698 match → mask 0x0000000000000f00;
+- descriptor 0x36a8 match → mask 0x0000800000000008;
+- descriptor 0x36b8 match → mask 0x0000000400000000;
+- descriptor 0x36c8 match → mask 0x0000000800000000;
+- descriptor 0x36d8 match → mask 0x0000001000000000.
+
+This identifies the compared constants and associated masks, but not their semantic names. Do not label these masks as particular certificate extensions or OIDs without an external format/schema match.
+
+### Context-dependent descriptors in the routine at section offset 0xa21c
+
+The two direct constant comparisons in this routine resolve to __DATA_CONST.__const offsets 0x3708 and 0x3728:
+- 0x3708 points to a nine-byte opaque value at __TEXT.__const offset 0x3eae: 8b c2 28 b4 30 de fb 8c 10.
+- 0x3728 points to a nine-byte opaque value at __TEXT.__const offset 0x3eb7: 62 17 a9 c3 34 b1 84 5b a9.
+
+The routine also iterates a 0x140-byte table beginning at __DATA_CONST.__const offset 0x3440. Its entries are encoded qwords in a different address/constant representation; this pass has not resolved those entries to human-readable strings or OIDs. When a comparison succeeds, the routine ORs a value loaded from a separate global mask location into record +0xf0. A second path uses the two direct descriptors above and sets the literal mask 0x1c00000000 or 0x01000000 according to the context state.
+
+### Correction to the previous OID-table interpretation
+
+The earlier pass correctly noted that the binary contains DER OID and algorithm-identifier material elsewhere, but it did not prove that the values compared by 0xa104 or 0xa21c were those OIDs. This pass now shows that the five 0xa104 descriptors and the two direct 0xa21c descriptors are opaque binary spans, not DER OID TLVs. Their association with certificate policy or extension semantics remains unproven. The previous text should therefore be read as a general OID-table observation only, not a mapping of those OIDs to the classification masks.
+
+### Updated assessment and next target
+
+We have resolved seven descriptor-to-byte-span mappings and five descriptor-to-mask outcomes, plus two additional context-dependent byte spans. This materially narrows the reverse-engineering problem: the next step is to identify the origin/meaning of these opaque byte strings and decode the 0x140-byte table at __DATA_CONST.__const+0x3440, including its encoded pointer representation and associated global mask data.
+
+The current evidence still supports a typed record-classification pipeline, not a CMS signer mismatch. No unverified-signer acceptance, cross-signer binding error, CodeDirectory mismatch, or trust bypass has been demonstrated. Static binary analysis only; no runtime testing or trust-store modification.
+
+
+## Twelfth static pass: 0x140-byte pointer table decoded; payload region absent
+
+### Table structure at __DATA_CONST.__const+0x3440
+
+The 0x140-byte region is exactly 40 little-endian 64-bit entries, not 40 inline strings or DER objects. In 27.0 all 40 entries have the encoded form 0x0010xxxxxxxxxxxx. Their low 32-bit address payloads resolve using the kernel collection address base to the range 0xfffffff007f4f688..0xfffffff007f52748. The first 18 entries mostly address 0x140-byte-spaced objects; later entries continue the same pattern with several jumps/reordered references. All 40 entries are unique.
+
+The table's target addresses lie immediately before the extracted __DATA_CONST.__const section:
+- 27.0 section begins at 0xfffffff007f53588; target range is 0x3f00 bytes below that section start.
+- 27.2 section begins at 0xfffffff007f60b08; target range is likewise 0x3f00 bytes below that section start.
+
+The archive contains only the named section files listed in meta.json. It does not contain the preceding __DATA_CONST region where these 40 pointer targets reside, nor a complete kernelcache image or relocation/symbol map for that region. Therefore the pointer targets can be resolved as addresses, but the pointed-to object contents cannot be read from this artifact. The 40-entry table is best described as a pointer/reference table into omitted neighboring kernel data, not as an OID/string table.
+
+### 27.0 versus 27.2 comparison
+
+The 40-entry table has the same relative target-offset pattern in 27.0 and 27.2. The whole target range is shifted by 0xd580 in the later build, matching the corresponding shift in the __DATA_CONST.__const section address. The 40 entries remain unique and the same sequence of relative offsets/deltas is preserved.
+
+One 27.2 entry (index 22, table offset +0xb0) is stored as 0x0000000000f5e788 rather than carrying the 0x0010 high tag present on the other 39 entries. Its low address payload fits the same shifted target pattern. This is a representation difference worth retaining in the audit notes; without the consumer's exact pointer-decoding path and fixup metadata, do not infer that it is an invalid pointer or a security-relevant discrepancy.
+
+### What this resolves
+
+- The table is a 40-slot pointer table.
+- Its entries point into a neighboring data region omitted from the section-only archive.
+- The 27.0 and 27.2 tables preserve the same relative target ordering and spacing pattern, despite relocation.
+- The table bytes themselves do not identify OIDs, extension names, policy labels, or the global masks loaded by 0xa21c.
+
+### What remains unavailable
+
+The exact object payloads at the 40 target addresses, the full 0x140-byte table consumer semantics, and the associated global mask data cannot be recovered from the current artifact because the required preceding kernel data region and relocation metadata are not included. The section archive is insufficient to reconstruct those bytes; no static conclusion should pretend otherwise.
+
+**Next required artifact:** the full matching kernelcache (or a kernelcache extraction that includes the entire __DATA_CONST segment and chained-fixup/relocation metadata) for iPhone14,5 build 24A437, plus the corresponding 24B119 image for comparison. With those bytes, resolve the 40 target objects, inspect the table's consumers, and trace the global mask loads in 0xa21c. Do not substitute guessed values or treat the table as OIDs.
+
+**Updated result:** this pass maps the pointer table's shape and targets but cannot name the referenced objects. No CMS signer association, signer/certificate binding flaw, unverified-signer acceptance, CodeDirectory mismatch, or trust bypass has been demonstrated. Static section analysis only; no runtime testing or trust-store modification.

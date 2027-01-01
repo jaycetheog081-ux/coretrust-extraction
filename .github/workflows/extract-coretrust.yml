@@ -70,6 +70,15 @@ jobs:
               subprocess.run(args, check=True)
           PY
 
+      - name: Record audit build context
+        run: |
+          {
+            echo "branch=${GITHUB_REF_NAME}"
+            echo "commit=${GITHUB_SHA}"
+            echo "device=${DEVICE:-iPhone14,5}"
+            echo "versions=${VERSIONS:-27.0 27.0.1 27.2 27.2.1 27.3}"
+          } > reports/AUDIT-CONTEXT.txt
+
       - name: Checksums
         run: |
           find extracted reports -type f -exec shasum -a 256 {} \; > reports/SHA256SUMS.txt

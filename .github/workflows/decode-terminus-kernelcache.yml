@@ -1,0 +1,45 @@
+name: Decode Terminus kernelcache asset
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  decode:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout research
+        uses: actions/checkout@v4
+
+      - name: Install LZFSE decoder
+        run: |
+          brew install lzfse
+          lzfse -h || true
+
+      - name: Download and unpack Terminus release asset
+        run: |
+          mkdir -p input output
+          curl --fail --location --retry 3 \
+            https://github.com/jaycetheog081-ux/Terminus/releases/download/1/kernelcache.zip \
+            -o input/kernelcache.zip
+          unzip -o input/kernelcache.zip -d input
+          find input -maxdepth 2 -type f -print
+
+      - name: Decode and inspect kernelcache
+        run: |
+          FILE="$(find input -type f -name 'kernelcache.release.iphone14' -print -quit)"
+          test -n "$FILE"
+          python3 scripts/decode_terminus_kernelcache.py "$FILE" \
+            --out output --lzfse "$(command -v lzfse)"
+
+      - name: Upload decoded kernelcache and report
+        uses: actions/upload-artifact@v4
+        with:
+          name: terminus-kernelcache-decoded
+          path: |
+            output/
+          if-no-files-found: error
+          retention-days: 14

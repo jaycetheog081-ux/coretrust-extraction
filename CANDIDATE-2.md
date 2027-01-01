@@ -470,3 +470,51 @@ This pass recovers a real OID/algorithm identifier table from the archived binar
 **Next target:** recover the missing __DATA_CONST bytes immediately preceding the extracted __DATA_CONST.__const range (or a relocation/symbol map for that region), resolve the five descriptor pointers used by 0xa104 and the table pointers used by 0xa21c, then compare the decoded values against the OID byte table. In parallel, trace the constructors that write the record fields at +0x58, +0x68, +0xb8, +0xc0, and +0xf0.
 
 **Result:** no signer/certificate binding error, unverified-signer acceptance, CodeDirectory mismatch, or trust bypass has been demonstrated. Static binary inspection only; no runtime testing or trust-store modification.
+
+
+## Eleventh static pass: resolving classification descriptors and correcting OID attribution
+
+### Pointer arithmetic and descriptor layout
+
+The archived 27.0 metadata places __DATA_CONST.__const at 0xfffffff007f53588 and __TEXT.__const at 0xfffffff0077635f0. The five descriptor addresses used by the routine at section offset 0xa104 resolve to __DATA_CONST.__const offsets 0x3698, 0x36a8, 0x36b8, 0x36c8, and 0x36d8. Each descriptor is a pair:
+- a tagged/encoded pointer-like qword into __TEXT.__const; and
+- a byte length qword.
+
+The pointer encoding carries a 0x0020... high tag. Removing that tag and resolving the low address against the __TEXT.__const mapping yields the following byte spans:
+
+| Descriptor offset | __TEXT.__const offset | Length | Bytes |
+|---|---:|---:|---|
+| 0x3698 | 0x3f0b | 7 | 02 de 87 1f b8 1e 5d |
+| 0x36a8 | 0x3f12 | 7 | 6b c4 48 d9 74 68 61 |
+| 0x36b8 | 0x3e9c | 9 | 3e cf 30 9f 73 fb 1e 23 47 |
+| 0x36c8 | 0x3f19 | 11 | 8b 5f ad 6f 18 c3 0c af 31 f5 69 |
+| 0x36d8 | 0x3e9c | 9 | 3e cf 30 9f 73 fb 1e 23 47 |
+
+These are opaque binary byte strings, not DER OBJECT IDENTIFIER encodings: they do not begin with the DER OBJECT IDENTIFIER tag 0x06, and their lengths/contents are used as byte-span comparison inputs. The two descriptors at 0x36b8 and 0x36d8 intentionally point to the same nine-byte value.
+
+The routine compares the record's parsed +0x68..+0x78 span against these descriptors using 0x75fc or 0x764c. The resulting match selects one of the fixed bit masks ORed into record +0xf0. Thus the mapping from each comparison to its bit is now concrete:
+- descriptor 0x3698 match → mask 0x0000000000000f00;
+- descriptor 0x36a8 match → mask 0x0000800000000008;
+- descriptor 0x36b8 match → mask 0x0000000400000000;
+- descriptor 0x36c8 match → mask 0x0000000800000000;
+- descriptor 0x36d8 match → mask 0x0000001000000000.
+
+This identifies the compared constants and associated masks, but not their semantic names. Do not label these masks as particular certificate extensions or OIDs without an external format/schema match.
+
+### Context-dependent descriptors in the routine at section offset 0xa21c
+
+The two direct constant comparisons in this routine resolve to __DATA_CONST.__const offsets 0x3708 and 0x3728:
+- 0x3708 points to a nine-byte opaque value at __TEXT.__const offset 0x3eae: 8b c2 28 b4 30 de fb 8c 10.
+- 0x3728 points to a nine-byte opaque value at __TEXT.__const offset 0x3eb7: 62 17 a9 c3 34 b1 84 5b a9.
+
+The routine also iterates a 0x140-byte table beginning at __DATA_CONST.__const offset 0x3440. Its entries are encoded qwords in a different address/constant representation; this pass has not resolved those entries to human-readable strings or OIDs. When a comparison succeeds, the routine ORs a value loaded from a separate global mask location into record +0xf0. A second path uses the two direct descriptors above and sets the literal mask 0x1c00000000 or 0x01000000 according to the context state.
+
+### Correction to the previous OID-table interpretation
+
+The earlier pass correctly noted that the binary contains DER OID and algorithm-identifier material elsewhere, but it did not prove that the values compared by 0xa104 or 0xa21c were those OIDs. This pass now shows that the five 0xa104 descriptors and the two direct 0xa21c descriptors are opaque binary spans, not DER OID TLVs. Their association with certificate policy or extension semantics remains unproven. The previous text should therefore be read as a general OID-table observation only, not a mapping of those OIDs to the classification masks.
+
+### Updated assessment and next target
+
+We have resolved seven descriptor-to-byte-span mappings and five descriptor-to-mask outcomes, plus two additional context-dependent byte spans. This materially narrows the reverse-engineering problem: the next step is to identify the origin/meaning of these opaque byte strings and decode the 0x140-byte table at __DATA_CONST.__const+0x3440, including its encoded pointer representation and associated global mask data.
+
+The current evidence still supports a typed record-classification pipeline, not a CMS signer mismatch. No unverified-signer acceptance, cross-signer binding error, CodeDirectory mismatch, or trust bypass has been demonstrated. Static binary analysis only; no runtime testing or trust-store modification.

@@ -836,7 +836,7 @@ This is stronger than a table-only observation: the SPKI membership mask partici
 
 ## Seventeenth static pass: policy-context construction and source fields (iOS 27.0)
 
-This pass follows the direct callers of `0x9b38` and the stack objects they pass as its context argument (`x3)). The result is a more precise description of the context layout and its producers. The byte fields are now traced to caller-owned input fields or explicit constants, but their Apple policy names are still not recoverable from this binary alone.
+This pass follows the direct callers of `0x9b38` and the stack objects they pass as its context argument (`x3`). The result is a more precise description of the context layout and its producers. The byte fields are now traced to caller-owned input fields or explicit constants, but their Apple policy names are still not recoverable from this binary alone.
 
 ### 1. Context layout consumed by the policy walker
 

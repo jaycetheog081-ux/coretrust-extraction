@@ -386,3 +386,52 @@ The top-level route is now mapped as:
 This is a concrete parser → record-chain → policy-evaluation pipeline. It is not yet a demonstrated CMS multi-signer binding flaw. The next high-value targets are 0x85f4, 0xa104, 0xa21c, and the record-field producer at 0x972c. Their semantics are needed to determine what the chain nodes represent, what the +0xf0 flags mean, and whether any signer/certificate identity can become detached from the policy result.
 
 **Result:** no unverified-signer acceptance, cross-signer mismatch, CodeDirectory binding error, or trust bypass has been demonstrated. All findings remain static disassembly observations from the archived iPhone14,5 iOS 27.0 (24A437) and 27.2 (24B119) sections; no runtime verification or trust-store modification was performed.
+
+
+## Ninth static pass: per-record policy helpers and chain lookup
+
+### Helper at text+0x972c: record lookup, not signature verification
+
+The helper at 0x972c walks a caller-supplied linked list through the record +0x110 link. For each candidate it first checks a nonzero field at +0xc0, validates the fixed record extent, then compares the candidate's +0xb8..+0xc8 field region with the caller-supplied comparison span using 0x66ac. It returns the matching record pointer or null.
+
+This is a record lookup keyed by a bounded field comparison. It does not verify a signature and does not itself build a certificate chain. The chain builder at 0x97e0 calls it when a candidate record contains the relevant +0xb0 state/pointer field, then compares the returned candidate's +0x68..+0x78 region with the current record's corresponding region before linking it.
+
+### Helper at text+0x85f4: delegated per-record policy operation
+
+The 0x85f4 entry is a small wrapper/veneer; the implementation begins at 0x85fc. It receives the current record-derived values and a policy/context descriptor, initializes a bounded 0x40-byte scratch area, and calls 0x86bc to parse/recognize one of several tagged values in the supplied encoded span. Depending on the recognized form, it selects a constant-backed descriptor and a maximum output length (observed limits include 0x14, 0x20, 0x30, and 0x40 bytes), then calls a lower helper to produce/compare the resulting value. It then calls 0x83b8 with the caller's record/policy inputs.
+
+The wrapper returns success/failure status to the policy walker. This is a structured per-record policy sub-operation over tagged data, not a direct cryptographic signature-verification primitive. The exact semantic names of the recognized tags and constants are not recovered in this pass.
+
+### Helper at text+0xa104: set record-state bits from field matches
+
+The routine at 0xa104 operates on a single record. It parses the bounded record field at +0x68..+0x78 through 0x8a60, then compares the parsed result against several constant-backed values using 0x66ac / 0x66fc. Each successful comparison ORs a distinct bit or bit-group into the record qword at +0xf0. The observed values include 0xf00, 0x800000000008, 0x400000000, 0x800000000, and 0x1000000000.
+
+This establishes that +0xf0 is a bitfield of accumulated record classifications/policy state. It is not a single hash or signer-verification boolean. The exact meaning of each bit remains unresolved because the referenced constant data has not yet been mapped to its ASN.1/OID strings or policy labels.
+
+### Helper at text+0xa21c: additional record classification from context
+
+The routine at 0xa21c receives a context object and a record. It conditionally checks the context's +0x10/+0x11 state bytes, compares the record's +0x58..+0x68 bounded field against a table of constant-backed values, and ORs corresponding constant-backed masks into the record's +0xf0 bitfield. It also checks context flags at +0x08 and compares the record field against additional constant-backed values, setting further bits such as 0x1c00000000, 0x01000000, and 0x06400000 on matching paths.
+
+The function also calls 0xa438 in one conditional path. That helper parses the record's +0x58..+0x68 field with 0x8100, then compares both returned values against context fields at +0x20 and +0x18. If both comparisons succeed, it ORs a context-supplied mask from context +0x08 into the record +0xf0 bitfield.
+
+Taken together, 0xa104 and 0xa21c classify record fields and accumulate policy/context flags in +0xf0. They do not directly return a verified signer identity or signature result.
+
+### Consequence for the top-level policy walker
+
+The policy walker reads +0xf0, uses it in mask tests against the policy descriptor, and conditionally calls 0xa104 and 0xa21c before aggregating the resulting bits. It then passes the current record, neighboring/chain record, and bounded record subfields to 0x85f4 for a per-record policy operation.
+
+This strengthens the current interpretation: the linked records are typed policy records with multiple parsed fields and a mutable classification bitfield. It does not establish that they are CMS SignerInfo records. The chain builder matches record subfields and the policy walker evaluates accumulated classifications and context constraints.
+
+### Updated assessment and next target
+
+The strongest supported model is now:
+- +0x110: traversal link for the original record list;
+- +0x120/+0x128: links used by the constructed evaluation chain;
+- +0x58..+0x68 and +0x68..+0x78: bounded parsed fields used for classification/comparison;
+- +0xb8..+0xc8 and +0xc0: fields used by the record lookup helper;
+- +0xf0: accumulated classification/policy bitfield;
+- +0x108..+0x10a: record state bytes consulted by policy evaluation.
+
+The exact record schema and mapping from these fields to CMS objects remain unresolved. The next step is to map the constant-backed values used by 0xa104/0xa21c and the tagged alternatives recognized by 0x86bc to their underlying OIDs/DER tags, then trace the original record constructors that populate these offsets.
+
+**Result:** this pass finds record classification and policy-state aggregation, not a cross-signer binding failure. No unverified signer acceptance, CodeDirectory mismatch, or trust bypass has been demonstrated. Static disassembly only; no runtime trust evaluation or trust-store modification.

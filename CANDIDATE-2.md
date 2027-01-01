@@ -983,7 +983,7 @@ The leading fields, interpreted as little-endian values, are:
 | `+0x10` low byte | `0` | `0` | `1` |
 | `+0x14` low byte | `1` | `1` | `1` |
 
-These bytes directly feed the policy context in the evaluator. In particular, the value at config `+0x08` becomes the requested-policy mask at context `+8), and config `+0x10` controls whether the first 20 SPKI entries are examined.
+These bytes directly feed the policy context in the evaluator. In particular, the value at config `+0x08` becomes the requested-policy mask at context `+8`, and config `+0x10` controls whether the first 20 SPKI entries are examined.
 
 ### 2. Referenced data behind Config A and Config B
 

@@ -765,3 +765,70 @@ The table below gives each index, complete DER length, decoded algorithm/key typ
 References for the composite algorithm OIDs:
 - [IETF composite ML-DSA signatures draft, OID 1.3.6.1.5.5.7.6.52](https://datatracker.ietf.org/doc/html/draft-ietf-lamps-pq-composite-sigs-19)
 - [Bouncy Castle OID mapping for 2.16.840.1.114027.80.9.1.15](https://github.com/bcgit/bc-java/blob/main/core/src/main/java/org/bouncycastle/asn1/bc/BCObjectIdentifiers.java)
+
+
+## Sixteenth static pass: trace the +0xf0 mask into policy evaluation (iOS 27.0)
+
+This pass re-disassembles the CoreTrust `__TEXT_EXEC.__text` bytes from the current Terminus-decoded 27.0 kernelcache (section file offset `0x0249cf50`, VM base `0xfffffff0094a0f50`). It follows every in-function writer of the record field at `+0xf0` through the policy walker and separates what the instructions prove from what remains unknown.
+
+### 1. The policy walker treats +0xf0 as a set of required classification bits
+
+The walker begins at `__text + 0x9b38`.
+
+- It initializes `x26 = -1` (`0xffffffffffffffff`) before walking the linked records.
+- For each record, it loads the record's `+0xf0` qword and performs `x26 &= record->flags` at `0x9cc0..0x9cc4`.
+- On the selected/root record, if `+0xf0` is still zero, it calls the 40-entry SPKI classifier at `0xa21c` (`0x9cbc`) and then includes the resulting field in the same intersection.
+- After the walk, it loads the caller/context mask from `context + 8`. If `(context_mask & x26) == 0`, it returns error `0x90005` through `0xa020`.
+- If the intersection is nonzero, the walker continues into the per-record policy operation at `0x85f4`; later records and structural checks can still fail.
+
+This means `+0xf0` is not a simple boolean “trusted” flag. It is a 64-bit classification mask. The walker intersects the masks across the record chain and requires at least one bit in common with the caller's requested policy mask. A match in the 40-key table can therefore affect which policy classes remain eligible, but it does not alone return success or establish cryptographic signature validity.
+
+### 2. Proven writers of +0xf0 and their exact masks
+
+The relevant writers in this path are:
+
+| Writer | Trigger | Bits ORed into record +0xf0 | What is established |
+|---|---|---:|---|
+| `0xa104` | One of five bounded descriptor comparisons succeeds | `0x0000000000000f00`, `0x0000800000000008`, `0x0000001000000000`, `0x0000000400000000`, or `0x0000000800000000` | Five distinct static descriptor classes; their semantic labels are not yet mapped |
+| `0xa21c` | Parsed `+0x58..+0x68` span equals one of the 40 static DER SPKIs | `0x0003d8e30653fff8` | Public-key membership classification |
+| `0xa2f4` | Context mask lacks bit 24 and the record span matches a static descriptor at `__TEXT.__const + 0x290` | `0x0000001c00000000` | A three-bit policy class, exact name unknown |
+| `0xa338` | Context mask has bit 24 and the record span matches a static descriptor at `__TEXT.__const + 0x270` | `0x0000000001000000` | A separate policy class, exact name unknown |
+| `0xa3c8` | Second SPKI table pass finds a match | `0x0003d8e30653fff8` | Same SPKI class mask as the first pass |
+| `0xa410` | Both context state bytes are enabled and the record span matches a descriptor at `__TEXT.__const + 0x348` | `0x0000000006400000` | Additional two-bit policy class, exact name unknown |
+| `0xa438` | Two record descriptors match context-provided descriptors | `context + 8` | ORs caller-supplied policy bits into the record |
+
+The five masks from `0xa104` and the static descriptor masks above are literal instruction-level values. This pass does not assign names such as Apple-root, intermediate, production, or development to them: those labels require mapping the descriptor bytes and context construction to documented certificate/policy roles.
+
+The SPKI mask `0x0003d8e30653fff8` has set bits at positions 3–17, 20, 22, 25, 26, 32, 33, 37–39, 43, 44, and 46–49. These are the positions contributed together by the SPKI match; the binary does not set a separate bit for each of the 40 keys.
+
+### 3. Why the 40-entry SPKI table is split 20 + 20
+
+The code at `0xa21c` contains two separate loops over the same 40-qword table at `__DATA_CONST.__const + 0x3440`:
+
+- **First half, indices 0–19:** runs only when `context[0x10] & 1` is set. Its loop count is the byte constant `0x14` (20).
+- **Second half, indices 20–39:** runs only when both `context[0x10] & 1` and `context[0x11] & 1` are set. It starts at table index `0x14` and uses the end-count constant `0x28` (40).
+
+Both loops compare the same parser-produced record span at `+0x58..+0x68), use the same length-first helper `0x66ac`, and OR the exact same mask `0x0003d8e30653fff8` on a match. There is no separate output mask for the second half.
+
+**What the split proves:** the first 20 keys are enabled by one context-state bit; the additional 20 keys require that bit plus a second context-state bit. The second half is therefore an additional gated set, not a separate classification result.
+
+**What it does not prove:** the meaning of either state byte, why the second set is gated more strictly, or whether the sets correspond to separate certificate generations, signing programs, trust domains, or rollout stages. No such semantic labels are assigned in this pass. The next missing link is the producer/initializer of the context object passed as `x0` to `0xa21c` (and as `x3` to the `0x9b38` walker), followed by the source of its `+0x10` and `+0x11` bytes.
+
+### 4. Updated interpretation and security assessment
+
+The complete static flow now established for this path is:
+
+```
+certificate-like input
+  -> DER field parser (0x6918)
+  -> bounded SPKI-like span at record +0x58..+0x68
+  -> compare against 40 static DER SPKIs (0xa21c)
+  -> OR common classification mask into record +0xf0
+  -> intersect +0xf0 masks across the record chain (0x9b38)
+  -> intersect with caller policy mask (context + 8)
+  -> continue per-record policy evaluation (0x85f4)
+```
+
+This is stronger than a table-only observation: the SPKI membership mask participates in a chain-wide policy-class intersection, and a zero intersection causes an explicit policy error. It is still **not** evidence of a trust bypass. No mismatch between signer identity and verified signature, no acceptance of an unverified signer, and no caller-visible CodeDirectory substitution has been demonstrated.
+
+**Next static target:** trace construction and population of the policy context passed to `0x9b38`, specifically the origins and meanings of bytes `+0x10` and `+0x11` and the qword at `+8`. That is the shortest path to explaining the 20/20 gate and naming the policy bits without guessing.

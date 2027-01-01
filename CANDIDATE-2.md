@@ -326,3 +326,63 @@ Therefore, in these two observed call paths, 0x56b4 receives an empty entry arra
 The disassembly search found direct BL call sites to 0x56b4 at 0x5688 and 0x61e4, and no direct BL call to 0x5640 in this text section. That does not rule out indirect or external entry into 0x5640, but such a path has not been established.
 
 **Updated assessment:** the four-entry cap is a defensive property of 0x56b4, not evidence that this audit path processes multiple signers. The two observed call sites pass an empty list. No CMS signer interpretation, signer mismatch, or trust bypass is supported by this list path so far.
+
+
+## Eighth static pass: top-level evaluator and chain/policy data flow
+
+### Entry contract and parse boundary at text+0x3b5c
+
+The evaluator at 0x3b5c receives eight arguments (x0-x7). It saves x0/x1 as the encoded input base and length, x2-x7 as policy/context/output parameters, and allocates a 0x550-byte frame. Before parsing, it checks the input range for unsigned addition overflow and wraparound. It then calls the DER parser at 0x9564 with mode 4, passing the input span and a zero-initialized parsed-state area at sp+0x88.
+
+A parser error returns immediately. On success, the evaluator checks parser-produced state and enters certificate/record preparation. This confirms the evaluator is driven by a bounded encoded input span; it does not itself identify that span as a CMS SignerInfo.
+
+### Record preparation at text+0x9798
+
+The helper at 0x9798 initializes a list head and walks an existing linked record chain through each record's +0x110 link. For each record it clears the two link/state qwords at +0x120. The top-level caller then chooses either a parsed-record path or a chain-building path based on parser flags and optional context.
+
+This is structural list preparation. It does not perform signature verification.
+
+### Chain construction at text+0x97d8
+
+The chain builder receives a starting record, a list-head/context pointer, and a mode flag. It initializes per-record link fields, then uses helper 0x66ac to compare record fields while searching existing records and candidate records. Candidate records are obtained through helper 0x972c or selected from the supplied list. When a match is found, the builder links the record into the chain using fields at +0x120 and updates the list tail. If no suitable record is found, it follows a fallback path through 0x99c4 / 0x9a80, which searches built-in candidate tables and may construct/select a fallback record.
+
+The builder has explicit pointer-range checks around the fixed 0x130-byte record size. The chain is therefore a linked collection of typed 0x130-byte records, with matching driven by selected subfields (not raw whole-record equality). This supports describing it as certificate/record chain construction, but the exact identity of every compared field still requires decoding the record schema.
+
+### Policy evaluation at text+0x9b38
+
+After chain construction, the top-level evaluator builds a compact policy descriptor on its stack and calls 0x9b38 with policy identifier 0x0c. The second argument is selected as 4 or 7 depending on a flag bit. The third argument points to the chain/list context, the fourth to the policy descriptor, and the fifth is null in this call site.
+
+The evaluator at 0x9b38 walks the linked records through the +0x120 next-link. It checks record bounds and state bytes at +0x108..+0x10a, validates selected record fields through 0x66ac, and uses per-record flag material at +0xf0. It accumulates/combines these flags and invokes 0x85f4 for a per-record policy operation. Additional helpers 0xa104 and 0xa21c handle policy/record state transitions. The routine contains distinct error exits for malformed relationships, policy failures, and invalid record state.
+
+This is the strongest evidence so far that the top-level path separates (1) parsing, (2) record-chain construction, and (3) policy evaluation. It does not show, from this call path alone, which record supplied a CMS signer identity or which exact record field is the verified signature result. The policy routine's internal flag semantics and helper 0x85f4 remain the next semantic targets.
+
+### Returned fields and post-policy extraction
+
+On successful policy evaluation, the top-level caller invokes 0x8304 on the selected record only when both caller output pointers and a selected record are non-null. That helper extracts the bounded span described in the fifth pass and writes its two qwords to the caller's output pointers. Independently, the evaluator copies the selected record's qwords at +0xf8 and +0xf0 to optional caller outputs.
+
+Consequently, the public-facing result from this path includes at least:
+- an optional extracted bounded span from the selected record's +0x58..+0x68 field area; and
+- two record-state/output qwords at +0xf0 and +0xf8.
+
+The disassembly does not establish that these outputs are CodeDirectory hashes. The +0xf0 value is also read as policy/flag material by 0x9b38, so it should currently be treated as a record-state/flags qword, not a cryptographic digest.
+
+### 27.2 cross-check and limits
+
+In the 27.2 section, the top-level evaluator remains at 0x3b5c. The chain-builder entry has a small entry-layout shift: 0x97d8 is now a trap/padding location and the implementation begins at 0x97e0; the policy wrapper at 0x9b38 branches into the implementation beginning at 0x9b48. The 0x8304 location similarly contains a trap/padding word before the helper body begins at 0x830c. These shifts mean address-only comparisons must account for entry veneers/padding; comparing fixed byte windows without function-boundary normalization is unsafe.
+
+This pass has not yet completed a full normalized instruction-level diff of 27.0 and 27.2 for the chain builder and policy evaluator. No claim of semantic equivalence is made.
+
+### Updated assessment
+
+The top-level route is now mapped as:
+
+1. Validate the input pointer/length range.
+2. Parse the encoded input with DER parser mode 4.
+3. Prepare typed records and a linked-list head.
+4. Build a chain by matching selected fields across 0x130-byte records.
+5. Evaluate policy 0x0c over the resulting chain.
+6. Return selected record-state qwords and, optionally, a bounded extracted field.
+
+This is a concrete parser → record-chain → policy-evaluation pipeline. It is not yet a demonstrated CMS multi-signer binding flaw. The next high-value targets are 0x85f4, 0xa104, 0xa21c, and the record-field producer at 0x972c. Their semantics are needed to determine what the chain nodes represent, what the +0xf0 flags mean, and whether any signer/certificate identity can become detached from the policy result.
+
+**Result:** no unverified-signer acceptance, cross-signer mismatch, CodeDirectory binding error, or trust bypass has been demonstrated. All findings remain static disassembly observations from the archived iPhone14,5 iOS 27.0 (24A437) and 27.2 (24B119) sections; no runtime verification or trust-store modification was performed.

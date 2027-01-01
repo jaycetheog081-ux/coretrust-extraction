@@ -35,7 +35,7 @@ jobs:
       - name: Publish build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: coretrust-cli-\${{ github.run_number }}
+          name: coretrust-cli
           path: dist/
           if-no-files-found: error
           retention-days: 7

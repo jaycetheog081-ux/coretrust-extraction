@@ -1336,3 +1336,56 @@ No attacker-controlled registration path, callback-table replacement, control of
 - XNU coretrust.h — callback typedefs, coretrust_t field order, and registration declaration: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/libkern/libkern/coretrust/coretrust.h
 - XNU coretrust.c — global pointer, one-time registration check, panic, and store: https://github.com/apple-oss-distributions/xnu/blob/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/libkern/coretrust/coretrust.c
 - dyld fixup-chains.h — DYLD_CHAINED_PTR_64_KERNEL_CACHE pointer layout: https://github.com/apple-oss-distributions/dyld/blob/fd8d0c4d52320ebf64db34f3cb280310d905c5ae/include/mach-o/fixup-chains.h
+
+
+## Twenty-sixth static pass: exhaustive kernel xrefs for the CoreTrust interface and Config C adapter (iOS 27.0)
+
+This pass re-opened the current `terminus-kernelcache-decoded` artifact (decoded SHA-256 `742714192f267bf7fbfe3de8c5437b534d7f305bf87c8b77c4d1ad9dd7446385`) and re-parsed the root Mach-O segment commands directly before scanning references. This matters because the segment metadata previously transcribed in the working notes had a 0x4000 file-offset error: the root Mach-O records `__TEXT_EXEC` at VM `0xfffffff008148000`, file offset `0x01144000`, size `0x02904000`. Use those header values for any future raw-kernelcache address-to-file-offset conversion.
+
+### 1. Direct users of the registered CoreTrust global
+
+The registered interface pointer is at `0xfffffff007c1f3d0`, in the root `__DATA_CONST` segment (segment-relative offset `0x6f3d0`). The corrected full-segment scan found only two code locations that directly load or store this exact global:
+
+| VM address | Instruction | Meaning |
+|---|---|---|
+| `0xfffffff00a8c975c` | `LDR x9, [x8, #0x3d0]` | Registration routine checks whether the global is already populated. |
+| `0xfffffff00a8c9764` | `STR x0, [x8, #0x3d0]` | Registration routine stores the incoming seven-entry interface pointer. |
+| `0xfffffff00a740494` | `LDR x8, [x8, #0x3d0]` | Separate kernel routine checks whether the interface pointer is non-null. |
+
+The registration routine begins at `0xfffffff00a8c9754`. Its relevant sequence is `BTI c`, `ADRP` to the global's page, load of the global, conditional branch if already set, store of incoming `x0`, and return. This independently matches the recovered CoreTrust initializer's authenticated import target.
+
+The only other direct consumer is the routine beginning at `0xfffffff00a740480`. It loads the global at `0xfffffff00a740494` and branches away if it is null. On the non-null path, the loaded register is overwritten before any field is read from the pointed-to table. The routine does not load any of the seven callback slots and contains no indirect branch through the loaded pointer. Its observed use is therefore an availability/presence check, not a CoreTrust callback dispatch.
+
+The scan tracked direct `ADRP` references to the global page and subsequent immediate `ADD`, `LDR`, and `STR` operations. No additional exact access to offset `+0x3d0` was found in the kernel `__TEXT_EXEC` segment. No `ADRP` reference to that page was found in `__PRELINK_TEXT` or `__TEXT_BOOT_EXEC`.
+
+### 2. A separate adjacent indirect hook is present, but is not linked to the adapter
+
+The same `__DATA_CONST` page contains separate slots at `0xfffffff007c1f3d8` and `0xfffffff007c1f3e0`. A neighboring routine beginning at `0xfffffff00a8c9798`:
+
+1. checks and stores an incoming pointer at `+0x3d8`;
+2. loads a function pointer from `+0x3e0`;
+3. if non-null, invokes it with an authenticated `BRAA` instruction.
+
+The on-disk values at `+0x3d8` and `+0x3e0` are both zero. The static code-reference scan found the load/store pair for `+0x3d8` and the load of `+0x3e0`, but no static store that populates `+0x3e0`. This is a separate adjacent hook, not a field of the seven-entry `coretrust_t` table at `0xfffffff007f56e20`. No static evidence ties its optional callback to CoreTrust's Config C adapter. Its runtime population, if any, remains an independent unresolved question; it must not be presented as the adapter's dispatch path without further evidence.
+
+### 3. Recheck of references to the Config C adapter
+
+The adapter remains at CoreTrust `__text+0x3ea4`, VM `0xfffffff0094a4df4`.
+
+Across the executable kernel regions examined:
+
+- no direct `BL` targets the adapter;
+- no `ADRP` in `__TEXT_EXEC` or `__TEXT_BOOT_EXEC` materializes the adapter's page;
+- one page-looking `ADRP` pattern in `__PRELINK_TEXT` at `0xfffffff00758b460` remains a data false positive: its surrounding bytes do not form a coherent executable instruction sequence;
+- the recovered seven-entry authenticated `coretrust_t` table contains no adapter pointer;
+- the prior corrected chained-fixup scan found no decoded pointer targeting the adapter.
+
+The adapter's `BTI c` entry instruction only makes it a valid indirect-branch landing point; it does not identify a caller. The seven registered callback functions remain the functions listed in the twenty-fifth pass, and neither of the registered five-argument callbacks is the adapter.
+
+### 4. Milestone disposition
+
+**Static dispatch-path audit: completed with a negative result.** No static kernel-to-adapter dispatch path was identified in the iOS 27.0 artifact. The registered CoreTrust global has one registration writer and one observed non-null check; that check does not invoke the table. The adjacent `+0x3e0` authenticated hook is a separate, currently unconnected runtime-dispatch lead.
+
+This does **not** prove the adapter is unreachable. A callback pointer synthesized or populated at runtime, a dispatch path through a different alias, or a caller outside the examined static references remains possible. The adapter's incoming `w2` trust boundary is still unresolved. No attacker-controlled reachability, unexpected trust acceptance, or CoreTrust bypass has been demonstrated.
+
+The next distinct task is to trace the writer/population path for the adjacent `+0x3e0` hook and determine whether it can ever reference CoreTrust text, while independently tracing the source of `w2` at any proven adapter caller. Until one of those paths is demonstrated, Candidate 2 remains an audit hypothesis.

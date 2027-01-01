@@ -435,3 +435,38 @@ The strongest supported model is now:
 The exact record schema and mapping from these fields to CMS objects remain unresolved. The next step is to map the constant-backed values used by 0xa104/0xa21c and the tagged alternatives recognized by 0x86bc to their underlying OIDs/DER tags, then trace the original record constructors that populate these offsets.
 
 **Result:** this pass finds record classification and policy-state aggregation, not a cross-signer binding failure. No unverified signer acceptance, CodeDirectory mismatch, or trust bypass has been demonstrated. Static disassembly only; no runtime trust evaluation or trust-store modification.
+
+
+## Tenth static pass: OID-table recovery and mapping limits
+
+### OID byte table recovered from the 27.0 __TEXT.__const section
+
+The 27.0 archive's __TEXT.__const bytes contain a contiguous DER OBJECT IDENTIFIER table beginning at section offset 0x7e80 (the table is preceded by alignment/fill bytes). Decoding the visible DER OID encodings yields, among others:
+
+- 1.2.840.113635.100.6.1.15
+- 1.2.840.113635.100.8.2
+- 1.2.840.113635.100.8.4
+- 1.2.840.113635.100.8.5
+- 1.3.14.3.2.26 (SHA-1)
+- 2.16.840.1.101.3.4.2.1 through .4 (SHA-256, SHA-384, SHA-512 and SHA-224 digest OID family)
+- 1.2.840.113549.1.1.5, .11, and .12 (RSA-with-SHA1, RSA-with-SHA256, and RSA-with-SHA384)
+
+The table also contains other algorithm identifiers. These are genuine DER OID byte encodings recovered from the section, not guessed names based on internal tag numbers.
+
+### What can and cannot be tied to 0xa104 / 0xa21c
+
+The 0xa104 routine compares the parsed record field against five constant-backed descriptors at offsets corresponding to 0x220, 0x230, 0x240, 0x250, and 0x260 from its data-constant page, then sets distinct masks in record +0xf0. The 0xa21c routine uses additional constant-backed descriptors and a table at a separate data-constant page. The recovered OID table is a plausible source for some certificate/algorithm identifiers used elsewhere in the parser, but the current section extraction does not provide a verified pointer-by-pointer relocation map connecting those comparison descriptors to particular OID byte strings.
+
+Therefore this pass does **not** claim that any of the five 0xa104 comparisons correspond to the listed OIDs. The internal tag values and policy masks remain unnamed until the descriptor pointer targets and their backing bytes are mapped conclusively.
+
+### Public format context
+
+Apple documents that code-signing certificates use X.509, that certificate extensions carry optional facts, and that chain building follows issuer relationships until a trust anchor is reached. Apple also documents a dedicated Apple Code Signing certificate policy. This is useful context for interpreting why CoreTrust may compare certificate extension OIDs and policy-specific fields, but it does not identify the private meanings of these CoreTrust constants or establish a vulnerability. See Apple's TN3161 and the Security framework's standard certificate policy documentation.
+
+### Updated assessment
+
+This pass recovers a real OID/algorithm identifier table from the archived binary, but does not yet bind it to the record-classification masks. The record +0xf0 value remains a multi-bit classification/policy state. No individual bit has been assigned a semantic name, and no record has been proven to represent a CMS signer.
+
+**Next target:** recover the missing __DATA_CONST bytes immediately preceding the extracted __DATA_CONST.__const range (or a relocation/symbol map for that region), resolve the five descriptor pointers used by 0xa104 and the table pointers used by 0xa21c, then compare the decoded values against the OID byte table. In parallel, trace the constructors that write the record fields at +0x58, +0x68, +0xb8, +0xc0, and +0xf0.
+
+**Result:** no signer/certificate binding error, unverified-signer acceptance, CodeDirectory mismatch, or trust bypass has been demonstrated. Static binary inspection only; no runtime testing or trust-store modification.

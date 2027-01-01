@@ -1,6 +1,6 @@
 # Terminus Kernelcache Decode Report
 
-**Source:** `kernelcache.release.iphone14` from the user's `terminus-kernelcache-decoded.zip` workflow artifact.  
+**Source:** `kernelcache.release.iphone14` from the uploaded `terminus-kernelcache-decoded.zip` workflow artifact.  
 **Scope:** Static identification and recovery of the CoreTrust image and the previously missing `__DATA_CONST` target region. This report does not claim a vulnerability or bypass.
 
 ## Artifact identity
@@ -18,14 +18,14 @@
 | CoreTrust `__TEXT_EXEC.__text` | address `0xfffffff0094a0f50`, size 44,740 bytes |
 | CoreTrust `__TEXT_EXEC.__text` SHA-256 | `77a8010d071f41283757dd1b62f67aa95113e3a5c8190b40513a992a2deead79` |
 
-The CoreTrust text hash matches the previously recorded iOS 27.0 / 27.0.1 code family. This is strong confirmation that the decoded artifact contains the same 27.0-family CoreTrust text analyzed in Candidate 1. The embedded kernel string alone does **not** prove the exact OS build number, product identifier, or that this is specifically the user's iPhone14,5 kernelcache.
+The CoreTrust text hash matches the previously recorded iOS 27.0 / 27.0.1 code family. This strongly confirms that the decoded artifact contains the same 27.0-family CoreTrust text analyzed in Candidate 1. The embedded kernel string alone does **not** prove the exact OS build number, product identifier, or that this is specifically the user's iPhone14,5 kernelcache.
 
 ## Recovered CoreTrust section map
 
 | Section | VM address | File offset | Size |
 |---|---:|---:|---:|
-| `__TEXT.__const` | `0xfffffff0077635f0` | `0x007610f0` | 36,616 |
-| `__DATA_CONST.__const` | `0xfffffff007f53588` | `0x00f4f688` | 17,120 |
+| `__TEXT.__const` | `0xfffffff0077635f0` | `0x0075f5f0` | 36,616 |
+| `__DATA_CONST.__const` | `0xfffffff007f53588` | `0x00f4f588` | 17,120 |
 | `__TEXT_EXEC.__text` | `0xfffffff0094a0f50` | `0x0249cf50` | 44,740 |
 | `__TEXT_EXEC.__auth_stubs` | `0xfffffff0094abe14` | `0x024a7e14` | 544 |
 
@@ -39,8 +39,9 @@ The decoded kernelcache resolves the table as follows:
 
 - Table location: `__DATA_CONST.__const + 0x3440`.
 - Table size: `0x140` bytes, containing 40 little-endian 64-bit entries.
-- First target: VM address `0xfffffff007f4f688`, which is exactly `0x3f00` bytes before the `__DATA_CONST.__const` section start.
-- Targets resolve into the full `__DATA_CONST` segment, beginning at segment-relative file offset `0x39f688`.
+- First target: VM address `0xfffffff007f4f688`, exactly `0x3f00` bytes before the `__DATA_CONST.__const` section start.
+- First target's file offset in the decoded kernelcache: `0x00f4b688`.
+- The targets resolve into the full `__DATA_CONST` segment, beginning at segment-relative file offset `0x39f688`.
 - The 40 target addresses are spaced in a pattern consistent with 40 records of `0x140` bytes each.
 - Each target region contains 40 64-bit words. Across the 40 × 40 words, 1,462 are nonzero and 572 distinct 64-bit values occur.
 

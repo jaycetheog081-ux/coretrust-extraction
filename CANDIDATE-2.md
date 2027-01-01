@@ -552,3 +552,70 @@ The exact object payloads at the 40 target addresses, the full 0x140-byte table 
 **Next required artifact:** the full matching kernelcache (or a kernelcache extraction that includes the entire __DATA_CONST segment and chained-fixup/relocation metadata) for iPhone14,5 build 24A437, plus the corresponding 24B119 image for comparison. With those bytes, resolve the 40 target objects, inspect the table's consumers, and trace the global mask loads in 0xa21c. Do not substitute guessed values or treat the table as OIDs.
 
 **Updated result:** this pass maps the pointer table's shape and targets but cannot name the referenced objects. No CMS signer association, signer/certificate binding flaw, unverified-signer acceptance, CodeDirectory mismatch, or trust bypass has been demonstrated. Static section analysis only; no runtime testing or trust-store modification.
+
+
+## Thirteenth static pass: direct table xref and policy-consumer confirmation (27.0 artifact)
+
+### Direct code reference
+
+The full decoded 27.0 kernelcache permits the 40-entry table at `__DATA_CONST.__const + 0x3440` to be tied directly to the policy-classification helper at `__TEXT_EXEC.__text + 0xa21c` (VM address `0xfffffff0094ab16c`).
+
+The helper computes the table address explicitly:
+
+- `ADRP x23, 0xfffffff007f56000`
+- `ADD x23, x23, #0x9c8`
+- Result: `0xfffffff007f569c8`, exactly `__DATA_CONST.__const + 0x3440`.
+
+It then loads each qword from the table and compares the current record's bounded field at `+0x58..+0x68` against the pointed-to entry using the helper at `__text + 0x75fc`. A match ORs a global mask into the record's `+0xf0` field.
+
+This is a direct xref and consumer proof: the table participates in the same record-classification path as `0xa21c`; it is not merely adjacent data.
+
+### Table pointer encoding and target pool
+
+The top-level kernelcache `__DATA_CONST` segment has chained-fixup pointer format `DYLD_CHAINED_PTR_64_KERNEL_CACHE` (format value 8). The 40 qwords at the table location all decode as kernel-cache rebases with:
+
+- cache level 0;
+- `next = 2` (8-byte stepping for this pointer format);
+- `isAuth = 0`;
+- 40 unique target offsets.
+
+The target offsets resolve to a contiguous pool of 40 objects, each spaced exactly `0x140` bytes apart. The table's ordering is not a simple ascending traversal of that pool. The pointer-format interpretation follows Apple's public chained-fixup structure and kernel fixup implementation; the exact base-pointer value is part of the kernel-collection runtime mapping, not a signer semantic. See the public `dyld_chained_ptr_64_kernel_cache_rebase` definition and `fixup_value()` implementation.
+
+The target objects contain additional pointer-like/fixup-backed fields. Their complete schema and semantic labels are still unknown. Do not call them signer records, OID descriptors, or CodeDirectory records based on their layout alone.
+
+### Two bounded passes over the 40-entry table
+
+The helper does not process the table as one undifferentiated loop. It uses two adjacent count bytes in CoreTrust constant data:
+
+- `0xfffffff00776b329` = `0x14` (20);
+- `0xfffffff00776b32a` = `0x28` (40).
+
+The first loop scans indices 0 through 19 when the context state at `+0x10` has bit 0 set. The second loop scans indices 20 through 39 when the context state bytes at `+0x10` and `+0x11` both have bit 0 set. Both loops use the same bounded-field comparison helper and the same global mask.
+
+The mask is loaded from `0xfffffff007763648` and has the literal value:
+
+```
+0x0003d8e30653fff8
+```
+
+On a match, this value is ORed into the current record's `+0xf0` classification field. This establishes the table's operational effect: it adds a specific multi-bit classification mask to a policy record. The semantic names of those bits remain unknown.
+
+### Caller and policy effect
+
+The sole direct call site to `0xa21c` in this CoreTrust text is at `__text + 0x9cbc`, inside the function beginning at `__text + 0x9b38`. The caller passes its context object in `x0` and the current record in `x1`. The call is conditional on the current record being the selected record and its existing `+0xf0` field being zero. After the helper returns, the caller reloads `+0xf0` and intersects it with a policy mask held in `x26`; that result is then used by subsequent policy-walker logic.
+
+Therefore the table is demonstrably part of policy classification and can affect the policy walker's mask evaluation. This still does not show that it identifies a CMS signer, verifies a signature, chooses a CodeDirectory hash, or authorizes a trust result.
+
+### Comparison helper boundary
+
+The helper at `__text + 0x75fc` compares the qword at offset `+8` in the record field and table target. If those values match, it loads the first qword from each and delegates to the authenticated stub at `__TEXT_EXEC.__auth_stubs + 0x1f0` (VM `0xfffffff0094ac004`). That stub resolves through the CoreTrust auth-GOT slot at `0xfffffff007f57960` to a kernel routine at `0xfffffff00a32f72c`.
+
+The target routine's exact semantic identity is not established by this pass. Consequently, this report describes the operation only as a delegated comparison; it does not label it `memcmp`, string equality, OID comparison, or certificate matching.
+
+### Updated assessment
+
+**Newly established:** the 40-entry table is directly consumed by `0xa21c`; it is traversed in two 20-entry passes; each match adds mask `0x0003d8e30653fff8` to record `+0xf0`; and the caller uses that classification in its policy-walker mask logic.
+
+**Still not established:** the meaning of the 40 target objects, the semantics of the delegated comparison routine, any CMS SignerInfo association, signer-to-certificate binding, signature-verification state, CodeDirectory hash selection, or an accepted trust result derived from mismatched signer data.
+
+**Conclusion:** this is a meaningful narrowing of Candidate 2's static data flow, not a demonstrated signer-confusion bug or CoreTrust bypass. The next task is to identify the 40 target objects' schema and the delegated comparison routine, then trace which parser constructors populate record `+0x58..+0x68` and which caller-visible security outputs depend on `+0xf0`.

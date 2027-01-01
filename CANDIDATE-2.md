@@ -608,7 +608,7 @@ Therefore the table is demonstrably part of policy classification and can affect
 
 ### Comparison helper boundary
 
-The helper at `__text + 0x75fc` compares the qword at offset `+8` in the record field and table target. If those values match, it loads the first qword from each and delegates to the authenticated stub at `__TEXT_EXEC.__auth_stubs + 0x1f0` (VM `0xfffffff0094ac004`). That stub resolves through the CoreTrust auth-GOT slot at `0xfffffff007f57960` to a kernel routine at `0xfffffff00a32f72c`.
+**Address correction from the fourteenth pass:** the helper called by `0xa21c` is `__text + 0x66ac`, not `__text + 0x75fc`. At `0x66ac`, CoreTrust compares the second qword of the two field descriptors (their lengths); if equal, it loads their first qwords and delegates to the authenticated stub at `__TEXT_EXEC.__auth_stubs + 0x1f0` (VM `0xfffffff0094ac004`). That stub resolves through the CoreTrust auth-GOT slot at `0xfffffff007f57960` to a kernel routine at `0xfffffff00a32f72c`. The earlier `0x75fc` label was an incorrect attribution and should not be used as the table comparison helper.
 
 The target routine's exact semantic identity is not established by this pass. Consequently, this report describes the operation only as a delegated comparison; it does not label it `memcmp`, string equality, OID comparison, or certificate matching.
 
@@ -619,3 +619,47 @@ The target routine's exact semantic identity is not established by this pass. Co
 **Still not established:** the meaning of the 40 target objects, the semantics of the delegated comparison routine, any CMS SignerInfo association, signer-to-certificate binding, signature-verification state, CodeDirectory hash selection, or an accepted trust result derived from mismatched signer data.
 
 **Conclusion:** this is a meaningful narrowing of Candidate 2's static data flow, not a demonstrated signer-confusion bug or CoreTrust bypass. The next task is to identify the 40 target objects' schema and the delegated comparison routine, then trace which parser constructors populate record `+0x58..+0x68` and which caller-visible security outputs depend on `+0xf0`.
+
+
+## Fourteenth static pass: parser provenance of the policy comparison field (iOS 27.0)
+
+### Confirmed record-construction path
+
+The current decoded iOS 27.0 kernelcache was disassembled from the recovered `__TEXT_EXEC.__text` section. The record passed to the table classifier is constructed through this path:
+
+```
+0x59a4  record/list constructor
+  -> 0x80f0  bounded-span conversion wrapper
+    -> 0x7fd0  conversion and bounds-check wrapper
+      -> 0x6918  structured-field parser
+```
+
+In `0x59a4`, each source entry is a 16-byte pair. The constructor validates the source pointer/length arithmetic, allocates a `0x130`-byte destination record, and calls `0x80f0` with the selected source span. `0x80f0` forwards that span to `0x7fd0`; `0x7fd0` calls `0x6918` with the destination record and source span.
+
+### Producer of record +0x58..+0x68
+
+In `0x6918`, the destination record base is held in `x21`. The routine parses several bounded subspans from the source and stores the resulting pointer/length-style descriptors at multiple record offsets, including `+0x10`, `+0x20`, `+0x48`, `+0x58`, `+0x68`, `+0x78`, `+0x88`, and `+0x98`.
+
+For the field consumed by `0xa21c`:
+
+- The parser obtains a candidate subspan from the source through the external parsing routine reached by the authenticated stub at `__TEXT_EXEC.__auth_stubs + 0x40` (call target `0xaf04`).
+- It performs overflow and enclosing-span checks before committing the descriptor.
+- It writes the resulting two-qword descriptor at `[x21 + 0x58]`.
+- A subsequent parser call uses selector value `0x8000000000000001` against the assembled span before the parser returns successfully.
+
+The code therefore establishes that `+0x58..+0x68` is parser-produced, bounded span metadata derived from the source object. The exact ASN.1 tag, CMS attribute, OID, or higher-level semantic represented by this span is **not yet identified**. The selector value passed to the external parser is recorded as a raw value; it is not assigned an ASN.1 meaning without the callee implementation.
+
+### Reconciliation of the table comparison helper
+
+The direct call at `0xa298` in `0xa21c` targets `0x66ac`. That helper compares the second qword of the two descriptors and, when equal, passes their first qwords to the authenticated stub at `0xb0b4` (`__auth_stubs + 0x1f0`). This confirms a length-first, delegated content comparison of the parser-produced descriptor against a table target. The target routine remains semantically unidentified, so this is not labeled as a specific library comparison primitive.
+
+This corrects the earlier `0x75fc` helper attribution in this document. The `0x75fc` address is not the helper directly called by `0xa21c`.
+
+### What this pass establishes
+
+1. The `+0x58..+0x68` field is created by CoreTrust's structured-field parser at `0x6918`, reached through the record constructor path above.
+2. The field is a bounded two-qword span descriptor extracted from a larger source span; it is not directly supplied as a prebuilt table classification value.
+3. The 40-entry table classifier compares that parser-produced descriptor against its table targets, checking the descriptor length before delegating content comparison.
+4. The parser's external callee and selector semantics remain unresolved. No CMS SignerInfo, certificate attribute, OID, CodeDirectory, signer identity, or trust-decision meaning has yet been proven for this particular field.
+
+**Updated assessment:** Candidate 2 now has a concrete parser-to-classifier data-flow path. The next task is to identify the external parser routine behind `0xaf04` and the semantic schema of the 40 table targets, then trace which `+0xf0` bits are consumed by the final policy result. This remains static analysis; no trust bypass or signer-confusion defect has been demonstrated.

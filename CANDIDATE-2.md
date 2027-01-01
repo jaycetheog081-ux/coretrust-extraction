@@ -518,3 +518,37 @@ The earlier pass correctly noted that the binary contains DER OID and algorithm-
 We have resolved seven descriptor-to-byte-span mappings and five descriptor-to-mask outcomes, plus two additional context-dependent byte spans. This materially narrows the reverse-engineering problem: the next step is to identify the origin/meaning of these opaque byte strings and decode the 0x140-byte table at __DATA_CONST.__const+0x3440, including its encoded pointer representation and associated global mask data.
 
 The current evidence still supports a typed record-classification pipeline, not a CMS signer mismatch. No unverified-signer acceptance, cross-signer binding error, CodeDirectory mismatch, or trust bypass has been demonstrated. Static binary analysis only; no runtime testing or trust-store modification.
+
+
+## Twelfth static pass: 0x140-byte pointer table decoded; payload region absent
+
+### Table structure at __DATA_CONST.__const+0x3440
+
+The 0x140-byte region is exactly 40 little-endian 64-bit entries, not 40 inline strings or DER objects. In 27.0 all 40 entries have the encoded form 0x0010xxxxxxxxxxxx. Their low 32-bit address payloads resolve using the kernel collection address base to the range 0xfffffff007f4f688..0xfffffff007f52748. The first 18 entries mostly address 0x140-byte-spaced objects; later entries continue the same pattern with several jumps/reordered references. All 40 entries are unique.
+
+The table's target addresses lie immediately before the extracted __DATA_CONST.__const section:
+- 27.0 section begins at 0xfffffff007f53588; target range is 0x3f00 bytes below that section start.
+- 27.2 section begins at 0xfffffff007f60b08; target range is likewise 0x3f00 bytes below that section start.
+
+The archive contains only the named section files listed in meta.json. It does not contain the preceding __DATA_CONST region where these 40 pointer targets reside, nor a complete kernelcache image or relocation/symbol map for that region. Therefore the pointer targets can be resolved as addresses, but the pointed-to object contents cannot be read from this artifact. The 40-entry table is best described as a pointer/reference table into omitted neighboring kernel data, not as an OID/string table.
+
+### 27.0 versus 27.2 comparison
+
+The 40-entry table has the same relative target-offset pattern in 27.0 and 27.2. The whole target range is shifted by 0xd580 in the later build, matching the corresponding shift in the __DATA_CONST.__const section address. The 40 entries remain unique and the same sequence of relative offsets/deltas is preserved.
+
+One 27.2 entry (index 22, table offset +0xb0) is stored as 0x0000000000f5e788 rather than carrying the 0x0010 high tag present on the other 39 entries. Its low address payload fits the same shifted target pattern. This is a representation difference worth retaining in the audit notes; without the consumer's exact pointer-decoding path and fixup metadata, do not infer that it is an invalid pointer or a security-relevant discrepancy.
+
+### What this resolves
+
+- The table is a 40-slot pointer table.
+- Its entries point into a neighboring data region omitted from the section-only archive.
+- The 27.0 and 27.2 tables preserve the same relative target ordering and spacing pattern, despite relocation.
+- The table bytes themselves do not identify OIDs, extension names, policy labels, or the global masks loaded by 0xa21c.
+
+### What remains unavailable
+
+The exact object payloads at the 40 target addresses, the full 0x140-byte table consumer semantics, and the associated global mask data cannot be recovered from the current artifact because the required preceding kernel data region and relocation metadata are not included. The section archive is insufficient to reconstruct those bytes; no static conclusion should pretend otherwise.
+
+**Next required artifact:** the full matching kernelcache (or a kernelcache extraction that includes the entire __DATA_CONST segment and chained-fixup/relocation metadata) for iPhone14,5 build 24A437, plus the corresponding 24B119 image for comparison. With those bytes, resolve the 40 target objects, inspect the table's consumers, and trace the global mask loads in 0xa21c. Do not substitute guessed values or treat the table as OIDs.
+
+**Updated result:** this pass maps the pointer table's shape and targets but cannot name the referenced objects. No CMS signer association, signer/certificate binding flaw, unverified-signer acceptance, CodeDirectory mismatch, or trust bypass has been demonstrated. Static section analysis only; no runtime testing or trust-store modification.

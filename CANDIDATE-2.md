@@ -663,3 +663,105 @@ This corrects the earlier `0x75fc` helper attribution in this document. The `0x7
 4. The parser's external callee and selector semantics remain unresolved. No CMS SignerInfo, certificate attribute, OID, CodeDirectory, signer identity, or trust-decision meaning has yet been proven for this particular field.
 
 **Updated assessment:** Candidate 2 now has a concrete parser-to-classifier data-flow path. The next task is to identify the external parser routine behind `0xaf04` and the semantic schema of the 40 table targets, then trace which `+0xf0` bits are consumed by the final policy result. This remains static analysis; no trust bypass or signer-confusion defect has been demonstrated.
+
+
+## Fifteenth static pass: resolve the DER parser stub and decode the 40-entry table (iOS 27.0)
+
+### External parser stub resolution
+
+The call target `0xaf04` is the CoreTrust authenticated stub at `__TEXT_EXEC.__auth_stubs + 0x40` (VM `0xfffffff0094abe54`). It loads the authenticated function pointer from `__DATA_CONST.__auth_got + 0x20` (VM `0xfffffff007f57888`). The raw slot value in the 27.0 kernelcache is `0x8011000003117c14`, which resolves to kernel VM address `0xfffffff00a117c14`.
+
+That target is a small entry thunk:
+- `hint #0x22`;
+- `mov w3, #0`;
+- an unconditional branch to the shared parser body at VM `0xfffffff00a117b5c`.
+
+The shared body receives the source span in `x0`, selector/tag descriptor in `x1`, output descriptor in `x2`, and mode in `x3`. It parses a DER element, checks the parsed selector against the requested selector, and returns the extracted span through the output argument. CoreTrust's `0x6918` caller supplies selectors including `0x200000000010`, `0x200000000006`, and `0x8000000000000001`; the `0xaf04` thunk sets the fourth argument to zero. This identifies the indirect target as a generic DER element parser/selector path, not as a signer-verification routine. Its internal kernel implementation remains unnamed because the kernel image does not provide a usable symbol name in this extraction.
+
+### The 40 targets are DER SubjectPublicKeyInfo values
+
+The pointer table is at file offset `0x00f529c8` (`__DATA_CONST.__const + 0x3440`). Each chained pointer resolves to a small descriptor in the preceding `__DATA_CONST` region. Each descriptor has the shape:
+
+```
+struct DERItem {
+    const uint8_t *data;
+    uint64_t length;
+};
+```
+
+The data pointer uses the kernelcache's text-relative pointer encoding; the pointed-to bytes are in CoreTrust's `__TEXT.__const` data. Parsing the 40 pointed-to blobs with OpenSSL's DER parser shows the standard SubjectPublicKeyInfo structure: an AlgorithmIdentifier sequence followed by a BIT STRING containing the public key. The entries are 40 distinct DER SPKI blobs; their SHA-256 hashes are listed below for reproducibility.
+
+Algorithm distribution:
+- 2 RSA-2048 SPKIs;
+- 13 RSA-4096 SPKIs;
+- 15 EC secp384r1 SPKIs;
+- 2 EC secp521r1 SPKIs;
+- 1 EC prime256v1 SPKI;
+- 7 composite ML-DSA-87 / RSA-3072-PSS-SHA512 SPKIs.
+
+Six composite entries use OID `1.3.6.1.5.5.7.6.52`, identified publicly as `id-MLDSA87-RSA3072-PSS-SHA512`. One uses `2.16.840.1.114027.80.9.1.15`, which Bouncy Castle also labels as the ML-DSA-87/RSA3072-PSS-SHA512 composite algorithm. The table therefore contains post-quantum composite public-key encodings as well as conventional RSA and EC keys. This is an algorithm-level identification; it does not identify the certificates, organizations, or policy names associated with each key.
+
+### Connection back to the record field
+
+The `0xa21c` classifier loads each pointer from the 40-entry table and passes it, together with the current record's `+0x58..+0x68` span descriptor, to `0x66ac`. That helper checks the two lengths first and, when equal, delegates the content comparison through the authenticated stub at `0xb0b4`. The table entries are now confirmed as DER SPKIs, not generic pointer arrays or function tables.
+
+Because the compared record field is parser-produced from the certificate-like input record, the strongest current interpretation is that `+0x58..+0x68` is the certificate's DER SubjectPublicKeyInfo span. The exact field assignment in the higher-level certificate grammar should still be verified before treating that label as absolute. Operationally, the classifier is matching a parsed DER span against a static set of 40 known public keys and ORing the classification mask `0x0003d8e30653fff8` into record `+0xf0` on a match.
+
+### Reproducible SPKI inventory
+
+The table below gives each index, complete DER length, decoded algorithm/key type, and SHA-256 of the full DER SPKI bytes. All 40 fingerprints are distinct.
+
+| Table index | DER length | Algorithm / key type | SHA-256 of complete DER SPKI |
+|---:|---:|---|---|
+| 0 | 294 | RSA 2048 | `eb4993efa9b089e593418aa893f8e93a7374d810e52fcbe01e7f1d7e92a6d024` |
+| 1 | 550 | RSA 4096 | `674039e472561963c8cb00d21a97a90a18bb8a1c4c317ac67e382a652bb573c0` |
+| 2 | 120 | EC secp384r1 | `9b219d0fbff36a5fb32090571906bceea68617c833a3f61b81e962a8e64db8af` |
+| 3 | 158 | EC secp521r1 | `67bbaab94cb384b1589c5a04b6d793006181a86cad7e7054bc7e783fedce399a` |
+| 4 | 3011 | Composite ML-DSA-87 / RSA-3072-PSS-SHA512 (OID 1.3.6.1.5.5.7.6.52) | `4f8fc5ec410e113d019b9e70610426e517d9cb4d8485aadeb856c0e501d130bd` |
+| 5 | 120 | EC secp384r1 | `3e92fcc8623c1d81642d8b3ff61009ce0cca714ecb8847d49fca2b554ae6d59b` |
+| 6 | 550 | RSA 4096 | `f00068c10f4e7a80a42929e35113674c680898ebb5c8dc5f4dd04a3a20d42897` |
+| 7 | 3011 | Composite ML-DSA-87 / RSA-3072-PSS-SHA512 (OID 1.3.6.1.5.5.7.6.52) | `9b2371f0ebec2d150d7c0d8f7123597f24968c00422dee3a83afde7695613b30` |
+| 8 | 120 | EC secp384r1 | `c9259d8f017a65879cd96a46d3583f2ebb1bd50ec6a2618544fb7c253f9bddc4` |
+| 9 | 550 | RSA 4096 | `ca237772fc67ae36e5e897cf449ed53cc108a090f8fab5aba0b95ada4fc84dc1` |
+| 10 | 3011 | Composite ML-DSA-87 / RSA-3072-PSS-SHA512 (OID 1.3.6.1.5.5.7.6.52) | `8a932c4686046e8d0fd9bc1122e4f438f309ab975828fc69fde266368062347f` |
+| 11 | 120 | EC secp384r1 | `d9a2ffeb5ae82d0cba78d741e66ddb71186f5e916a7c830d7a17d52971c12569` |
+| 12 | 120 | EC secp384r1 | `f4582b55081820b3764a8ff8871437266cb771871b86d1e3b8a77cd36a2858b6` |
+| 13 | 550 | RSA 4096 | `00cbdf8952f78c73aeb7b563abcdce293545e6d9054f99a1ac0812cee762fe7b` |
+| 14 | 3011 | Composite ML-DSA-87 / RSA-3072-PSS-SHA512 (OID 1.3.6.1.5.5.7.6.52) | `647b637065d92399a74ca92875e5fe03852b91a7dc74223d46fda7a2ec6416d9` |
+| 15 | 550 | RSA 4096 | `b3f330a38ac776cfdaba0de8c3ed0c60c03efc41c2ece0d8ac651959b1d239b9` |
+| 16 | 120 | EC secp384r1 | `87757315845d7c78531b84b13e1d5824ed054d58d663a8d20ae2f5703d8ae917` |
+| 17 | 550 | RSA 4096 | `fc319a24e44b558f4cdfc75f7f7dac5fd9069cef3b436660f513492c0d67834e` |
+| 18 | 550 | RSA 4096 | `68444b1a4b3dca31fe7419c59f29c250445461d304d459a8f32bbd3aa1351441` |
+| 19 | 120 | EC secp384r1 | `028b9001a7f94c26fe7227203bf8770cfb0172ea97ee943c8b3ec6044a7c639a` |
+| 20 | 294 | RSA 2048 | `a66b9884acfdf151b881a1a952f8b7cbb084979fb224d190f3f0115a0e05567c` |
+| 21 | 120 | EC secp384r1 | `e36f245f5a1953f8693baf1225ffef8e0f4740c3d67d933ef5695453fd554565` |
+| 22 | 120 | EC secp384r1 | `e06f6c56376516006c1b53bd827a3b8ea5cee0394d661d014e53755323ee12ef` |
+| 23 | 91 | EC prime256v1 | `dc81eeba91124644d541b914a8dedc653f666d175c672af6f0648ec2c50e008e` |
+| 24 | 158 | EC secp521r1 | `c3da7892eaa8a6f2b7c6fcac21d68c2c6c1dbc95076997488931af0986427f6e` |
+| 25 | 120 | EC secp384r1 | `45495aff9d9261237b1974b62965000433dbd85520b014212d99bbef48a0b915` |
+| 26 | 550 | RSA 4096 | `6180b8b3f9d304c6f6f79e9c251357c6b5e8fcdfb794980aa496cb0300488a5a` |
+| 27 | 120 | EC secp384r1 | `57370069f89e1ecf43f99031c1882233d597921f731895fe5213e3bbcdcdd590` |
+| 28 | 550 | RSA 4096 | `4de9593f692ee8a9d5365979a47120d2d669454f8e1a9400404ab8466043da33` |
+| 29 | 120 | EC secp384r1 | `e5aacc1e1a76d6aad820aada233b11da30f83d49901434524bd72c4fa53ca976` |
+| 30 | 120 | EC secp384r1 | `bf5dba5f9cd9e87b6f70d0270115991a5b3f99c7d848e538f4645725683b596f` |
+| 31 | 550 | RSA 4096 | `248ad65a9b8177ebc937b6516d89bec568be66cca8acdcd8711e6599e2bfcccb` |
+| 32 | 550 | RSA 4096 | `5492732d74c21b822011bd636d6031694d1f98bc14c80006a7dd9f2b5955cb72` |
+| 33 | 120 | EC secp384r1 | `7d00042bd0b42887182548e3d49f0badf906724ca24a29624b2c130f3a27cbc0` |
+| 34 | 550 | RSA 4096 | `a9f10c446ddc9be71d4e234e1844f3b88b6c2628bf9937881aff2a472045131e` |
+| 35 | 550 | RSA 4096 | `dd000d4b2800fbca16e5aa9a17ab5cd999c44771489d024c0955c96d6db8b928` |
+| 36 | 120 | EC secp384r1 | `090e5a6aec8fd819885318a3eb787079140c8ae295ca1149bd71743cec46761d` |
+| 37 | 3014 | Composite ML-DSA-87 / RSA-3072-PSS-SHA512 (alternate OID 2.16.840.1.114027.80.9.1.15) | `e4f949084c5c54866cae0a9aeb69fa9880f249e9db118f445a00d6f6d581827a` |
+| 38 | 3011 | Composite ML-DSA-87 / RSA-3072-PSS-SHA512 (OID 1.3.6.1.5.5.7.6.52) | `5a4fd90e0284d16f58ab7a72cef05dc9ce5ce79501821a1a98b7e0ce61a3c0d9` |
+| 39 | 3011 | Composite ML-DSA-87 / RSA-3072-PSS-SHA512 (OID 1.3.6.1.5.5.7.6.52) | `26444a11d1d464149e8600c3a6b0a02cfa8f8d8e9ba729cd61c5ea878114ecc2` |
+
+### Updated assessment
+
+**Newly established:** the 40 table entries are 40 distinct DER SubjectPublicKeyInfo values; the set contains RSA, EC, and ML-DSA-87/RSA3072 composite keys; the indirect `0xaf04` call resolves through the authenticated GOT to a generic DER element parser thunk/body; and the record classifier compares its parser-produced span against this SPKI set before setting policy-classification bits.
+
+**Still unestablished:** which named Apple/root/intermediate certificates own these keys; the exact semantic names of the `+0xf0` bits; whether the SPKI match controls trust acceptance or only a policy fast path/classification; and any signer-to-certificate mismatch or trust bypass.
+
+**Conclusion:** Candidate 2 has moved from an opaque pointer-table hypothesis to a concrete static public-key classification path. The next pass should trace the source certificate grammar around `0x6918`, identify the semantic consumers of each `+0xf0` mask bit, and determine why the two 20-entry table halves are gated by different context-state bytes. This remains static analysis only; no runtime bypass has been demonstrated.
+
+References for the composite algorithm OIDs:
+- [IETF composite ML-DSA signatures draft, OID 1.3.6.1.5.5.7.6.52](https://datatracker.ietf.org/doc/html/draft-ietf-lamps-pq-composite-sigs-19)
+- [Bouncy Castle OID mapping for 2.16.840.1.114027.80.9.1.15](https://github.com/bcgit/bc-java/blob/main/core/src/main/java/org/bouncycastle/asn1/bc/BCObjectIdentifiers.java)

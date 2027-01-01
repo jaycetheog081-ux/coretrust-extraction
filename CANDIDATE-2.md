@@ -1069,3 +1069,33 @@ The adapter starts with `BTI c`, which is consistent with an indirect-call entry
 The next required step is a proper authenticated/chained-pointer and indirect-call reference search across the complete kernelcache, not just CoreTrust's executable text and a raw scan of the isolated `__DATA_CONST` segment. In parallel, the caller contract for `w2` must be recovered from any dispatch table or registration structure that points to this adapter.
 
 Even if an untrusted caller can choose `w2`, that alone would not prove a bypass: the Config C path still requires a record's parsed SPKI span to match one of the fixed table entries, and the policy walker intersects the resulting chain classification with the requested `0x400000` bit. The unresolved security question is whether the adapter can be invoked in a context where that classification is treated as sufficient despite other required validation failing. No trust bypass is demonstrated.
+
+
+## Twenty-first static pass: whole-kernelcache reference sweep for Config C adapter (iOS 27.0)
+
+This pass extends the earlier local xref check from CoreTrust's extracted text and isolated `__DATA_CONST` section to the complete 64 MiB decompressed kernelcache artifact.
+
+### Search target and coverage
+
+- Config C adapter VM address: `0xfffffff0094a4df4` (`__TEXT_EXEC.__text + 0x3ea4`).
+- Input: `kernelcache.decompressed`, 67,108,864 bytes, SHA-256 `742714192f267bf7fbfe3de8c5437b534d7f305bf87c8b77c4d1ad9dd7446385`.
+- Segments considered: `__TEXT_EXEC` and `__TEXT_BOOT_EXEC` for executable instruction scans; the entire decompressed image for aligned and unaligned pointer-byte scans.
+
+### Results
+
+1. **Direct-call scan:** decoded every 4-byte-aligned instruction in both executable segments and evaluated each ARM64 `BL` immediate target. No direct `BL` targeting `0xfffffff0094a4df4` was found anywhere in those executable segments.
+2. **ADRP page-reference scan:** decoded every `ADRP` in both executable segments and checked whether its computed page target was the adapter's page (`0xfffffff0094a4000`). No such instruction was found.
+3. **Raw pointer scan:** searched the complete decompressed image for the adapter address as a 64-bit value, including low-56-, low-48-, low-40-, and low-36-bit masked comparisons at 8-byte alignment. No match was found.
+4. **Byte scan:** searched the complete image for the exact little-endian 64-bit adapter address and its low 32-bit word. Neither occurred.
+
+### Interpretation and limits
+
+The negative result is now broader than the earlier CoreTrust-only scan: there is no ordinary direct `BL` call, no executable `ADRP` page reference, and no unmodified raw pointer occurrence to this exact adapter address in the decompressed kernelcache.
+
+This still does **not** rule out an indirect caller. The scan does not decode every possible chained-fixup/authenticated-pointer representation, does not model pointers synthesized through arithmetic or loaded from external runtime state, and does not prove the absence of a dispatch path whose target is selected through a generic function pointer. A chained-pointer format may encode a target as an image-relative offset rather than as the final VM address, so a correct fixup walk remains a separate task; the absence of raw address bytes is not evidence that such a fixup does not exist.
+
+No caller has been identified, and the semantic contract or trust boundary of incoming `w2` remains unresolved. In particular, the current evidence does not establish that an attacker can reach this adapter or choose `w2`. The fixed-SPKI comparison and `0x400000` policy intersection remain in force on the observed Config C path. **No CoreTrust bypass is demonstrated.**
+
+### Next discriminating step
+
+Decode the kernelcache's actual chained-fixup metadata and pointer formats, if present in this artifact, then resolve candidate function-pointer slots against the adapter's image-relative target. If no applicable fixup metadata exists, continue with the prelink/kext registration structures and indirect-call sites, keeping the conclusion bounded to the formats and segments actually examined.

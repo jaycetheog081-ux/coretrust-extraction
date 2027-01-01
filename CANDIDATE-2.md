@@ -234,3 +234,38 @@ The static trace now establishes:
 - a top-level evaluator (`0x3b5c`) that independently performs chain construction and policy evaluation, then extracts a parsed field through `0x8304`.
 
 It still does **not** establish that these objects represent CMS signers, that multiple signers are evaluated independently, or that a CodeDirectory hash can be sourced from a different signer than the certificate used for trust. Candidate 2 remains unconfirmed.
+
+
+## Fifth static pass: DER parser and typed-record dispatch (iOS 27.0, cross-check 27.2)
+
+### Parser orchestration at text+0x2520
+
+The function beginning at text+0x2520 is a substantial parsing routine, not a CMS signer loop. It saves its eight incoming arguments, initializes a large temporary parse/work area, and calls text+0x0b54 with the original input pointer/length and a descriptor describing the work area. The parser return code gates all subsequent processing.
+
+After that parse succeeds, the routine checks optional caller-provided state, stores additional context and a mode value in its work structure, and calls text+0x12bc. It then returns either the parser/typed-decoder status or a value extracted from the resulting work area. The wrapper at 0x2768 supplies stack output slots and forwards into this routine.
+
+### Helpers at text+0x0b54 and text+0x12bc
+
+The helper at 0x0b54 performs bounded input parsing. Its code validates pointer-plus-length arithmetic, advances through encoded input using tag/length parsing helpers, checks resulting spans against the input boundary, and returns structured parse status. This supports identifying the 0x2520 path as an ASN.1/DER-style decoding path; it does not by itself identify a CMS schema or signer object.
+
+The helper at 0x12bc consumes a parsed range held in the object at x0+0x28. It walks the range, repeatedly decodes tagged elements, validates nested spans and lengths, and populates fixed-size records in a caller-provided collection. Its records are 0xb0 bytes in this path. The implementation includes explicit tag/type branches and bounds checks, but the constants and downstream structure fields have not yet been mapped to CMS field names. It is therefore more accurate to call this a typed DER-record decoder than a CMS SignerInfo parser.
+
+The producer at 0x56b4 still supplies a compacted array of at most four 16-byte entries to 0x59a4. The two qwords in each entry are used as source-span inputs during conversion, but this pass does not prove whether they encode offsets and lengths, pointers and lengths, or another pair of parser values. Do not label these entries as signer identifiers or SignerInfo records without mapping their producer tags.
+
+### Output semantics at text+0x8304 / text+0x8100
+
+The helper at 0x8304 checks a record field at +0x60, passes a bounded descriptor covering the record's +0x58..+0x68 storage to 0x8100, and copies the two returned qwords to its output pointers. The 0x8100 helper validates a sequence of encoded spans and returns a pair of values representing a bounded extracted region/result. In the top-level caller, 0x8304 is reached after chain construction and policy evaluation.
+
+This is evidence of a parsed-field extraction step after evaluation, not evidence that the returned pair is a CodeDirectory hash or a signature-verification result. The semantic identity of the record field remains unknown.
+
+### 27.0 versus 27.2 cross-check
+
+The relevant function starts and broad control-flow shape are present at the same offsets in both archived text sections. The raw bytes are not identical: for example, the 0x2520 region contains a small number of changed instruction words and calls a helper at 0xb0e4 in 27.2 where 27.0 calls 0xb0d4; the 27.2 0x8308 entry also has different raw instruction encodings from the 27.0 0x8304 region. Some differences are consistent with relocated helper/indirect-call machinery, so raw byte inequality alone is not evidence of a semantic change. A dedicated instruction-level diff of the complete decoder and its callees is still required before asserting equivalence.
+
+### Updated conclusion
+
+This pass confirms that the path is a layered tagged-data parser followed by typed record construction and bounded field extraction. It does not yet map the four-entry compacted list to CMS SignerInfo, identify the ASN.1 tags as signer fields, or connect the extracted pair to CodeDirectory material. No cross-signer mismatch, acceptance of an unverified signer, or trust bypass has been demonstrated.
+
+**Next target:** trace the producer at text+0x55a4 backwards through its tag/field extraction, map the constants passed into 0x12bc, and identify the exact fields copied into the records. Then follow those records into the top-level evaluator and caller outputs. Keep the CMS signer hypothesis separate from facts established by generic DER parsing.
+
+**Method:** static ARM64 disassembly of the archived iPhone14,5 27.0 (24A437) and 27.2 (24B119) CoreTrust text sections only. No runtime testing, signature acceptance testing, or trust-store changes were performed.

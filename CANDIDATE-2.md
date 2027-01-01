@@ -269,3 +269,46 @@ This pass confirms that the path is a layered tagged-data parser followed by typ
 **Next target:** trace the producer at text+0x55a4 backwards through its tag/field extraction, map the constants passed into 0x12bc, and identify the exact fields copied into the records. Then follow those records into the top-level evaluator and caller outputs. Keep the CMS signer hypothesis separate from facts established by generic DER parsing.
 
 **Method:** static ARM64 disassembly of the archived iPhone14,5 27.0 (24A437) and 27.2 (24B119) CoreTrust text sections only. No runtime testing, signature acceptance testing, or trust-store changes were performed.
+
+
+## Sixth static pass: producer correction and ASN.1 tag constants
+
+### Address correction: 0x55a4 is not the four-entry-list producer
+
+The call-site review shows that the earlier “trace producer at 0x55a4” wording was imprecise. text+0x55a4 is a separate wrapper that initializes a parser descriptor on its stack and calls 0x2768 → 0x2520. It forwards its original x0/x1 input and passes x2/x3 onward as parser parameters; x4 is retained as descriptor context. Its descriptor includes constant-backed 16-byte and pointer fields plus mode/flag bytes. This is a parser-wrapper path, not the routine that copies the four-entry list.
+
+The four-entry-list producer is text+0x5640 (called from at least the call sites around 0x5688 and 0x61e4). It stores the incoming x1/x2 pair, x3 scalar, and x4 byte into a compact stack descriptor, initializes two zero output fields, then calls text+0x56b4. That callee copies the descriptor’s entry array into the bounded inline list described in the third pass. This corrects the earlier address attribution without changing the established count cap.
+
+### What the 0x5640 descriptor tells us
+
+At 0x5640, the stack descriptor has:
+- the original x1 and x2 values at offsets +0x08 and +0x10;
+- x3 at +0x18;
+- x4 as a byte at +0x1c;
+- a constant-backed qword at +0x20;
+- two zeroed qwords at +0x28 and +0x30.
+
+The called routine 0x56b4 interprets the descriptor’s +0x20 as an entry-array pointer and +0x28 as its count. The producer itself does not populate a CMS signer identifier or a signer-verification result in those slots; it forwards a descriptor supplied by its caller and lets 0x56b4 compact the entries. The exact source of that descriptor’s entry pointer/count therefore lies one level further upstream, at the callers of 0x5640.
+
+### ASN.1 tag-dispatch evidence in 0x12bc
+
+The typed decoder at 0x12bc walks a bounded input range and calls lower-level tag/length helpers. The disassembly contains explicit expected-tag constants, including:
+- 0x2000000000000010 for a constructed tag with low tag number 0x10 in the parser’s internal tag representation;
+- 0x8000000000000000 and 0xa000000000000000 as additional tag-class/encoding masks used while searching or validating nested fields;
+- a later dispatch on a parsed small integer value, with explicit cases for values 1 and 3.
+
+These constants demonstrate typed tag dispatch and nested-field parsing, but they are not enough to name the schema. In particular, the internal tag representation is produced by helper routines and cannot safely be equated to raw DER tag octets without fully recovering that representation. The values 1 and 3 are parsed field/type values in this decoder, not proven CMS signer counts or SignerInfo identifiers.
+
+### Implication for Candidate 2
+
+We now have a more accurate producer chain:
+1. 0x5640 receives a caller-supplied descriptor and calls 0x56b4.
+2. 0x56b4 validates and compacts up to four 16-byte entries.
+3. 0x59a4 converts the compacted entries into linked records.
+4. 0x12bc performs typed parsing over a bounded encoded range and materializes fixed-size records.
+
+The missing semantic link is still the upstream caller that supplies the descriptor to 0x5640, plus the schema definition represented by the tag constants. The next useful step is to inspect both callers of 0x5640 and the constant data they pass, then correlate the resulting fields with the top-level evaluator’s chain and output structures. Until that is done, the entries must not be called CMS signers.
+
+**Assessment:** no signer-to-certificate mismatch, unverified signer acceptance, CodeDirectory cross-binding, or trust bypass has been found. The four-entry bound is a property of this particular collection path only.
+
+**Method:** static ARM64 disassembly of the archived iPhone14,5 iOS 27.0 (24A437) CoreTrust text section. This pass did not execute CoreTrust or alter device trust state.
